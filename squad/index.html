@@ -2699,6 +2699,10 @@ function crestClick(b) {      // нажатия в конструкторе эм
   else return false;
   haptic(); renderPanel(); return true;
 }
+function ofNeedOwn() {     // 15.11: официальный клуб — только когда уже есть свой (сервер проверяет то же)
+  return `<div class="banner warn">⭐ Официальный клуб можно взять, когда у вас уже есть свой клуб. Посмотреть клубы можно и сейчас.</div>` +
+    `<button type="button" class="go main" data-panel="newclub">⚽ Сначала создать свой клуб</button>`;
+}
 function panelOfficial(m, P) {
   const O = H().official || {leagues: []}, mine = O.mine;
   if (P.club) {
@@ -2708,6 +2712,7 @@ function panelOfficial(m, P) {
     if (mine) return h + (O.request ? `<div class="banner warn">📝 Заявка на «${esc(O.request.name)}» уже ждёт решения администратора. Новую можно подать после ответа.</div>` :
       ((mine.crest_level || 1) > 1 ? `<div class="banner warn">⚠️ Ваш уровень эмблемы снизится с ${mine.crest_level} до ${mine.crest_level - 1}: уровень остаётся у вас, но при смене клуба теряет одну ступень.</div>` : '') +
       `<button type="button" class="go main" data-ofreq="${c.key}">📝 Подать заявку на этот клуб</button><div class="hint">Решает администратор — ответ придёт в чат.</div>`);
+    if (O.need_own) return h + ofNeedOwn();
     return h + `<div class="label">🌱 Десятый игрок — ваш воспитанник</div>` +
       `<div class="own"><input id="ownf" maxlength="20" placeholder="Имя"><input id="ownl" maxlength="20" placeholder="Фамилия"></div>` +
       `<div class="own"><input id="ownn" inputmode="numeric" maxlength="2" placeholder="Номер"><input id="owna" inputmode="numeric" maxlength="2" placeholder="Возраст 18–38"></div><div class="ferr" id="err-own"></div>` +
@@ -2723,6 +2728,7 @@ function panelOfficial(m, P) {
   if (mine) h += `<div class="card"><h3>Ваш официальный клуб</h3><div><b>${esc(mine.name)}</b>${mine.league ? `<div class="sub">${esc(mine.league)}</div>` : ''}</div>` +
     (mine.active ? '' : `<button type="button" class="go" data-switch>🔁 Перейти к «${esc(mine.name)}»</button>`) + `</div>`;
   if (O.request) h += `<div class="banner warn">📝 Заявка на «${esc(O.request.name)}» ждёт решения администратора.</div>`;
+  if (O.need_own) h += ofNeedOwn();
   h += `<div class="note">${esc(O.text)}</div><div class="label">${mine ? 'Заявка на другой клуб — выберите лигу' : 'Выберите лигу'}</div>` +
     O.leagues.map(l => `<button type="button" class="kind" data-oflg="${l.key}">${esc(l.title)}<span>${l.clubs.length} клубов · свободно ${l.clubs.filter(c => !c.who).length}</span></button>`).join('');
   return h;
@@ -3925,13 +3931,13 @@ function tourChoice() {
   if (off && own) return `<div class="tx">У вас уже два клуба — официальный и свой. Переключаться — кнопкой «🔁 Перейти к …» на «Главной».</div>` +
     `<div class="tbtns"><button type="button" class="main" data-tguide="squad">📋 Подсказки по составу</button></div>`;
   return (C && C.pending ? `<div class="warnx">📨 Вас пригласили в лигу «${esc(C.pending)}» — для неё нужен свой клуб: ⚡ или ✍️.</div>` : '') +
-    `<button type="button" class="tpath" data-tpath="off"${off ? ' disabled' : ''}><b>🏆 Настоящий клуб из топ-лиги</b><span>${off ? 'У вас уже есть официальный клуб.' :
-      'Игроки готовы — вы создаёте одного, своего воспитанника. Играете в официальной лиге своей страны против других менеджеров.'}</span></button>` +
+    `<button type="button" class="tpath" data-tpath="off"${off || !own ? ' disabled' : ''}><b>🏆 Настоящий клуб из топ-лиги</b><span>${off ? 'У вас уже есть официальный клуб.' :
+      !own ? 'Сначала создайте свой клуб (⚡ или ✍️) — потом можно взять и настоящий.' : 'Игроки готовы — вы создаёте одного, своего воспитанника. Играете в официальной лиге своей страны против других менеджеров.'}</span></button>` +
     `<button type="button" class="tpath rec" data-tpath="quick"${own ? ' disabled' : ''}><i>Советуем новичкам</i><b>⚡ Свой клуб быстро</b><span>${own ? 'Свой клуб у вас уже есть.' :
       'Только название. Игроков, очки и форму выдадим — через минуту клуб готов к матчу.'}</span></button>` +
     `<button type="button" class="tpath" data-tpath="own"${own ? ' disabled' : ''}><b>✍️ Свой клуб полностью сам</b><span>${own ? 'Свой клуб у вас уже есть.' :
       'Придумываете 10 игроков и раздаёте им очки. Дольше, зато всё по-вашему.'}</span></button>` +
-    `<div class="ex">Можно оба: у менеджера до двух клубов — настоящий и свой, переключение одной кнопкой. Своих игроков можно придумать самому (✍️) или получить готовых одной кнопкой (⚡).</div>`;
+    `<div class="ex">Можно оба: у менеджера до двух клубов — сначала свой, потом настоящий, переключение одной кнопкой. Своих игроков можно придумать самому (✍️) или получить готовых одной кнопкой (⚡).</div>`;
 }
 function tourEnd() {               // общий конец «Создания клуба»: готов ли к матчу, затем «Первые шаги»
   return [{key: 'ready', t: 'Готов к матчу?', go: tourToSquad, at: () => [TQ('#status'), TQ('#problems:not(.hidden)')],
