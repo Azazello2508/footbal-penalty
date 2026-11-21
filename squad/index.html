@@ -2958,6 +2958,10 @@ function panelAdmin(m, P) {
     `<div class="admp"><span>Цена набора</span><input id="stickerprice" inputmode="numeric" maxlength="5" value="${A.sticker_price || ''}" aria-label="Цена, звёзд"><button type="button" data-stickerprice="1">💾</button></div></div>`, false);
   const DS = A.disputes || {n: 0, when: ''};
   h += admSec('disp', '🔥 Спорные вопросы', `в очереди ${DS.n} · следующий опрос ${esc(DS.when)}`, 0, dispAdmin(), false);
+  const FC = A.facts;    // «🧠 Знаешь ли ты?» во «☕ Флудилке» (app/community_facts.py) — только посмотреть
+  if (FC) h += admSec('facts', '🧠 Знаешь ли ты?', `следующий факт ${esc(FC.when)} · ${esc(FC.theme)}`, 0,
+    `<div class="card"><div class="note">Каждый день в 12:00 бот выкладывает во «☕ Флудилку» факт о футболе. У каждого дня недели своя тема и 15 проверенных фактов — по кругу.</div>` +
+    `<div class="row"><div><b>${esc(FC.theme)} · факт ${FC.no} из ${FC.of}</b><div class="sub">${esc(FC.text)}</div></div></div></div>`, false);
   return h;
 }
 // «🔥 Спорные вопросы» группы сообщества (app/community_disputes.py): очередь грузится по запросу «dispadmin»,
