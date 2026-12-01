@@ -5,6 +5,8 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Футбольный менеджер</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
+<!-- адреса three.js для 3D-фигуры в карточке игрока (webapp/squad/player3d.js): сама запись ничего не скачивает -->
+<script type="importmap">{"imports":{"three":"https://cdnjs.cloudflare.com/ajax/libs/three.js/0.160.0/three.module.min.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Roboto+Condensed:ital,wght@1,700;1,800&amp;subset=cyrillic&amp;display=swap">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Rubik:wght@400;600;800&amp;family=Rubik+Mono+One&amp;family=Manrope:wght@400;600;800&amp;family=Unbounded:wght@700;900&amp;subset=cyrillic&amp;display=swap">      <!-- шрифты стилей «Спортивная манга» и «Ретро 80-х»: файлы качаются, только когда стиль выбран -->
@@ -490,6 +492,11 @@ html[data-theme="club"] .tk{background:var(--card);box-shadow:var(--soft)}
 .ccard.silver .rar{color:#1e293b;background:linear-gradient(135deg,#fff,#b8bfcc)}.ccard.bronze .rar{color:#fff;background:linear-gradient(135deg,#b87333,#8d5524)}
 .ccard .cshirt{position:absolute;left:50%;top:22px;width:140px;transform:translateX(-50%);filter:drop-shadow(0 10px 12px rgba(0,0,0,.35))}
 .ccard .cshirt svg{display:block;width:100%;height:auto}
+/* 3D-фигура в карточке (этап 1 внедрения 3D, по кнопке «3D»): сцена занимает верх карточки, он выше обычного */
+.ccard .ctop.p3on{height:340px;clip-path:none}.ccard .ctop.p3on~.nm{margin-top:8px}.ccard .ctop .p3host{position:absolute;inset:0}
+.ccard .p3wait{position:absolute;left:0;right:0;top:46%;text-align:center;color:#fff;font-size:13px;text-shadow:0 1px 2px rgba(0,0,0,.5)}
+.ccard .ctop.p3on .ov,.ccard .ctop.p3on .rar{z-index:1;pointer-events:none}
+.ccard .p3b{position:absolute;right:12px;top:46px;z-index:2;border:1px solid rgba(255,255,255,.45);border-radius:999px;background:rgba(0,0,0,.34);color:#fff;font:800 12px/1 inherit;letter-spacing:.5px;padding:8px 13px;cursor:pointer}
 .ccard .nm{text-align:center;padding:2px 12px 0;margin-top:-6px;position:relative}
 .ccard .nm small{display:block;color:var(--muted);font-size:12.5px;font-weight:700;text-transform:uppercase;letter-spacing:.5px}
 .ccard .nm b{display:block;font:italic 800 28px/1.05 var(--sport);text-transform:uppercase;overflow-wrap:anywhere}
@@ -1497,6 +1504,7 @@ function renderPanel() {
   $('sheetin').innerHTML = h;
   if (P.k === 'kit') kitAfter();
   if (P.k === 'crest') crestAfter();
+  p3After();
   Object.entries(keep).forEach(([id, v]) => { const i = $(id); if (i) i.value = v; });
   formCheck(false);
 }
@@ -1554,6 +1562,30 @@ function playerStatsCard(p, m) {
     `<div class="note">${s.min || 0} мин на поле · удары ${s.shots || 0} (в створ ${s.on || 0}${real != null ? `, реализация ${real}%` : ''})` +
     ` · отборы ${s.tackles || 0}${s.saves ? ` · сейвы ${s.saves}` : ''}</div>` + (m.rating_rule ? `<div class="note" style="margin-top:4px">${esc(m.rating_rule)}</div>` : '');
 }
+/* 3D-фигура в карточке игрока (этап 1 внедрения 3D, 02.12.2026). Кнопку «3D» видят ВСЕ игроки (решение владельца 02.12; сначала
+   была только у администраторов — чтобы вернуть, p3Allowed = () => !!H().admin). По умолчанию в карточке обычная футболка. Модуль
+   player3d.js (а с ним three.js и модели) подключается в одном месте — p3After, и только после нажатия кнопки; до этого ни одного
+   запроса 3D нет.
+   Своих моделей у игроков пока нет: вратарю — тело 1001, остальным по порядку мест — 1002…1010 (у всех клубов одни и те же).
+   Выбор «3D» живёт до закрытия игры и на устройстве не запоминается. Проверка — tools/sim/profile_3d_check.py. */
+var P3 = {on: false, mod: null, wait: false, fail: ''};
+const p3Allowed = () => true;
+const p3Show = () => P3.on && p3Allowed();
+function p3Data(m, p) {
+  const gk = (player(p.slot) || {}).place === 'gk', hk = m.home_kit || [];
+  const rest = m.players.filter(x => (player(x.slot) || {}).place !== 'gk').map(x => x.slot).sort((a, b) => a - b);
+  return {key: p.slot + '|' + p.first + '|' + p.last, model: gk ? '1001' : String(1002 + Math.max(0, rest.indexOf(p.slot)) % 9), gk,
+    kit: ((H().kit_edit || {}).design || {}).home || {s: hk[0] || '#dc2626', sh: hk[1] || '#f8fafc'}, number: p.number, name: p.last, crest: (H().home || {}).crest || null};
+}
+function p3Fail(text) { P3.on = false; P3.fail = text || '3D не загрузилось'; if (PANEL && PANEL.k === 'cards') renderPanel(); }
+function p3After() {      // после каждой отрисовки окна: вернуть сцену в карточку (innerHTML её вынул) или убрать с видеокарты
+  const host = $('p3host'), m = M(), p = host && m && PANEL ? mp(PANEL.slot) : null;
+  if (!p || !p3Show()) { if (P3.mod) P3.mod.destroy(); return; }
+  if (P3.mod) { P3.mod.mount(host, p3Data(m, p), p3Fail); return; }
+  if (P3.wait) return;
+  P3.wait = true;
+  import('./player3d.js').then(md => { P3.wait = false; P3.mod = md; p3After(); }, () => { P3.wait = false; p3Fail('3D не загрузилось — проверьте связь'); });
+}
 function panelCards(m, P) {
   const kit = m.home_kit;
   if (P.slot == null) {      // сетка мини-карточек: рамка по p.tier, верх — clubTone/heroShade, как у большой карточки
@@ -1576,10 +1608,13 @@ function panelCards(m, P) {
   const sq = player(p.slot) || {}, tone = clubTone(kit), tier = CARD_TIER_T[p.tier] ? p.tier : '';
   const best = p.stats ? m.statdefs.reduce((a, [k]) => p.stats[k] > p.stats[a] ? k : a, m.statdefs[0][0]) : null;
   // верх — цвет клуба (clubTone: белый текст читается и на нём, и на втором оттенке полос heroShade), футболка — настоящих цветов формы
-  let h = panelHead('🃏 Карточка игрока') + `<div class="ccard${tier ? ' ' + tier : ''}"><div class="in"><div class="ctop" style="background:${tone}">` +
+  const p3 = p3Show();
+  let h = panelHead('🃏 Карточка игрока') + `<div class="ccard${tier ? ' ' + tier : ''}"><div class="in"><div class="ctop${p3 ? ' p3on' : ''}" style="background:${tone}">` +
     `<div class="cstr" style="background:repeating-linear-gradient(100deg,${tone} 0 26px,${heroShade(tone)} 26px 40px)"></div>` +
     (best ? `<div class="ov" style="color:#fff;background:rgba(0,0,0,.16)"><b>${num(p.stats[best])}</b><small>${esc(m.statdefs.find(x => x[0] === best)[1])}</small></div>` : '') +
-    (tier ? `<div class="rar">${CARD_TIER_T[tier]}</div>` : '') + `<div class="cshirt">${shirtSvg(kit, p.number)}</div></div>` +
+    (tier ? `<div class="rar">${CARD_TIER_T[tier]}</div>` : '') + (p3 ? `<div class="p3host" id="p3host"><div class="p3wait">Загружаем 3D…</div></div>` : `<div class="cshirt">${shirtSvg(kit, p.number)}</div>`) +
+    (p3Allowed() ? `<button type="button" class="p3b" data-p3d="${p3 ? 0 : 1}">${p3 ? '2D' : '3D'}</button>` : '') + `</div>` +
+    (P3.fail && p3Allowed() ? `<div class="note" style="padding:8px 12px 0">⚠️ ${esc(P3.fail)}. Показываем обычную карточку.</div>` : '') +
     `<div class="nm"><small>${esc(p.first)}</small><b>${esc(p.last)}</b><div class="note">${esc(sq.pos || '')}${sq.pos ? ' · ' : ''}${years(p.age)}</div></div>`;
   if (p.stats) h += `<div class="six">` + m.statdefs.map(([k, t]) => `<div${k === best ? ' class="best"' : ''}><b>${num(p.stats[k])}</b>${esc(t.slice(0, 3).toUpperCase())}</div>`).join('') + `</div>`;
   const form = p.form || ((p.cond || '').match(/в ударе|хорошая форма|неважная форма|в спаде/) || [])[0];
@@ -3886,7 +3921,7 @@ function openSheet(slot) {
   const ob = H().onboarding;     // шаг «Посмотреть состав» ещё не пройден — бот проверит, что игрок из вашего клуба
   if (ob && !PVIEW_SENT && ob.steps.some(s => s.key === 'player' && !s.done)) { PVIEW_SENT = true; send({a: 'pview', slot}); }
 }
-function closeSheet() { CREST_DRAFT = null; CREST_TRY = CREST_SEL = 0; CREST_UB = CREST_PREV = null; KIT_DRAFT = null; KIT_SLOT = 'home'; KIT_TRY = KIT_SEL = KIT_PREV_LV = 0; KIT_UB = null; open = null; draft = null; MS = null; PANEL = null; panelSig = ''; $('veil').classList.add('hidden'); $('sheet').classList.add('hidden'); }
+function closeSheet() { if (P3.mod) P3.mod.destroy(); CREST_DRAFT = null; CREST_TRY = CREST_SEL = 0; CREST_UB = CREST_PREV = null; KIT_DRAFT = null; KIT_SLOT = 'home'; KIT_TRY = KIT_SEL = KIT_PREV_LV = 0; KIT_UB = null; open = null; draft = null; MS = null; PANEL = null; panelSig = ''; $('veil').classList.add('hidden'); $('sheet').classList.add('hidden'); }
 
 /* ---------------- «📖 Обучение»: подсказки поверх настоящих экранов (app/learning.py) ----------------
    Подсказка подсвечивает настоящую кнопку или поле (остальное затемнено) и пишет, что нажать и что ввести.
@@ -5558,6 +5593,7 @@ function panelClick(b) {      // нажатия в окнах раздела «�
   if (d.crestopen !== undefined) { const on = d.crestopen === '1'; ask(on ? 'Открыть продажу эмблем? Менеджеры своих клубов смогут собирать эмблему и покупать её уровни за звёзды.' : 'Закрыть продажу эмблем? Купленные уровни и эмблемы останутся.', () => send({a: 'crestopen', open: on})); return true; }
   if (d.pedit) { haptic(); panelSub({slot: +d.pedit}); return true; }
   if (d.card) { haptic(); panelSub({slot: +d.card}); return true; }
+  if (d.p3d !== undefined) { haptic(); P3.on = d.p3d === '1' && p3Allowed(); P3.fail = ''; renderPanel(); return true; }
   if (b.hasAttribute('data-cname')) { if (val('cn')) send({a: 'rename', text: val('cn')}); else toast('Напишите название', true); return true; }
   if (b.hasAttribute('data-pname')) { send({a: 'player', op: 'rename', slot: P.slot, text: val('pf') + ' ' + val('pl')}); return true; }
   if (b.hasAttribute('data-pnum')) { send({a: 'player', op: 'number', slot: P.slot, text: val('pn')}); return true; }
