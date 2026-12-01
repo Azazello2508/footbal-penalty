@@ -1,0 +1,20 @@
+3D-матч (webapp/match/m3d*.js, webapp/3d/) — откуда что взято. Перенесено 01.12.2026 из рабочей папки football-bot-3D (этап 0).
+
+Модели игроков (models/*_match.glb, 30 штук): собраны в Blender надстройкой MPFB на базовых моделях MakeHuman (CC0),
+кожи — сообщество MakeHuman, все CC0: Mindfront, OnlyTheGhosts, MargaretToigo, jartur69 (http://www.makehumancommunity.org).
+Скелет — 52 кости с именами Mixamo. Сжатие — meshopt + WebP. Форма клуба рисуется в браузере (kit3d.js), в файлах её нет.
+
+Движения (webapp/match/moves_m3.json + moves_m3.bin, 106 клипов):
+ - Adobe Mixamo, https://www.mixamo.com — скачано из аккаунта владельца проекта (FBX без модели, 30 кадров/с) и переведено в
+   собственный формат игры (повороты костей по кадрам и путь таза); исходные FBX в репозиторий не входят. Условия Adobe:
+   анимации Mixamo можно использовать без отчислений в личных и коммерческих проектах, включая видеоигры
+   (https://helpx.adobe.com/creative-cloud/faq/mixamo-faq.html); нельзя распространять сами файлы отдельно от проекта.
+ - Anderson Rohr, «Free mocap pack 05: Soccer», https://andersonrohr.gumroad.com/l/mocap_pack5 — скачано владельцем 16.11.2026,
+   бесплатно для личных и коммерческих проектов; исходные файлы набора не перераспространяются — здесь только производный формат.
+
+Библиотеки: three.js 0.160 (MIT) — с CDN, как у сцены пенальти (webapp/penalty3d); meshoptimizer (MIT, Arseny Kapoulkine) —
+decoders/meshopt_decoder.module.js и webapp/match/meshopt_simplifier.module.js лежат локально.
+
+Фото газона — те же файлы, что у сцены пенальти: webapp/penalty3d/models/grass_color.jpg, grass_normal.jpg (см. ИСТОЧНИК.txt там).
+
+kit3d_game.js — КОПИЯ данных из webapp/squad/index.html (эмблемы, готовые формы, список клубов с номерами моделей). Руками не править.
