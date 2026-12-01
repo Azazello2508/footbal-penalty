@@ -3788,6 +3788,17 @@ function recover(p, T, now) {
   const hot = now - lostAt[p.t] < 3000 || tac(p.t) === 'park' || !!wbSide(p);   // латераль после потери возвращается во весь дух — фланг за спиной пуст
   return {...T, sp: tired(p) ? 'jog' : hot ? 'sprint' : T.sp === 'walk' || T.sp === 'jog' ? 'run' : T.sp};
 }
+/* без беготни (01.12): чьё владение считает строй команды. Мяч то и дело переходит на долю секунды (отбор и тут же обратный
+   отбор, перехват-отскок) — раньше вся команда успевала развернуться «в оборону» и обратно. Теперь строй (игроки без своей
+   задачи у мяча) перестраивается, когда владение сменилось и продержалось POSS_CALM мс; те, кто у мяча (прессинг, подбор,
+   приём, открывание), по-прежнему реагируют сразу. В эпизоде от бота — без задержки. */
+const POSS_CALM = 900, possCalm = {v: -1, raw: -1, at: 0};
+function possShape(now) {
+  if (possCalm.v < 0) { possCalm.v = possCalm.raw = poss; possCalm.at = now; }
+  if (poss !== possCalm.raw) { possCalm.raw = poss; possCalm.at = now; }
+  if (possCalm.v !== poss && (step || now - possCalm.at > POSS_CALM || now < possCalm.at)) possCalm.v = poss;
+  return possCalm.v;
+}
 function target0(p, now) {
   const k = key(p.t, p.s), f = focus[k];
   if (ballFetch && ballFetch.k === k) {                                 // бежит за ничейным мячом (за улетевшим — туда, где он опустится)
@@ -3839,7 +3850,8 @@ function target0(p, now) {
     return {x: pt.x, y: pt.y, sp: slow ? 'walk' : ph === 'attack' ? 'run' : 'jog'};   // спокойно — катит мяч шагом, атака — набегу
   }
   if (plan && plan.chase[p.t] === p) return {x: ball.x, y: ball.y, sp: 'sprint'};
-  const attacking = poss === p.t;
+  const ps = possShape(now);   // с ролью — сразу (роль должна быть видна); защитник садится назад сразу, вперёд выходит, когда владение устоялось
+  const attacking = p.fr ? poss === p.t : p.role === 'def' ? poss === p.t && ps === p.t : ps === p.t;
   let depth, xf;
   if (attacking) {                                              // с мячом: команда поднимается и раскрывается, каждый — по роли
     if (plan && plan.support[p.t] === p && plan.spot[p.t]) return {...plan.spot[p.t], sp: 'run'};   // открывается под пас рядом
