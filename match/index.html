@@ -4,6 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
 <title>Матч</title>
+<!-- 3D-матч (этап 0): карта адресов three.js сама ничего не скачивает; код 3D грузится, только когда 3D включено (m3dStart) -->
+<script type="importmap">{"imports":{"three":"https://cdnjs.cloudflare.com/ajax/libs/three.js/0.160.0/three.module.min.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
 :root{--bg:#050a18;--panel:#0b1328;--line:#1c2742;--text:#f1f5f9;--muted:#94a3b8;--gold:#facc15;--comm:#fde68a}
@@ -33,6 +35,18 @@ body{display:flex;flex-direction:column;height:100dvh;height:var(--vh,100dvh)}
 #status:empty{display:none}
 #pitchwrap{position:relative;flex:none;display:flex;justify-content:center;background:#04170c;overflow:hidden}
 canvas{display:block}
+#c3{position:absolute;left:0;top:0;display:none;touch-action:none}   /* 3D-поле поверх 2D-холста (m3d.js) */
+body.m3d #c3{display:block}body.m3d:not(.m3cmp) #c{visibility:hidden}
+#tags3{position:absolute;inset:0;pointer-events:none;overflow:hidden;display:none}body.m3d #tags3{display:block}
+#tags3 .pl{position:absolute;left:0;top:0;transform-origin:50% 0;font:700 10.5px "Trebuchet MS",sans-serif;color:#fff;background:rgba(5,10,24,.42);border:1.1px solid #fff;border-radius:7px;min-width:15px;padding:0 3px;height:13px;line-height:13px;text-align:center;box-sizing:content-box;will-change:transform;white-space:nowrap}
+#tags3 .pl i{position:absolute;right:-6px;top:1px;width:4px;height:5.5px;background:#facc15}
+#tags3 .pl b{position:absolute;left:0;bottom:-5px;height:2.5px;background:#facc15;border:.5px solid rgba(5,10,24,.7)}
+#tags3 .nm{position:absolute;left:0;top:0;font:700 13px "Trebuchet MS",sans-serif;color:#fff;background:rgba(5,10,24,.82);border-radius:6px;padding:0 6px;height:18px;line-height:18px;white-space:nowrap;will-change:transform}
+#m3msg{position:absolute;left:50%;top:45%;transform:translate(-50%,-50%);z-index:4;background:rgba(5,10,24,.85);border-radius:12px;padding:8px 14px;font-weight:700;font-size:14px;color:#fff;display:none;text-align:center;pointer-events:none}#m3msg.on{display:block}
+#m3fps{position:absolute;left:4px;bottom:4px;z-index:4;font:11px monospace;color:#a7f3d0;background:rgba(0,0,0,.55);padding:2px 5px;border-radius:5px;display:none;pointer-events:none;white-space:pre}
+#m3dbtn{position:absolute;top:8px;right:146px;font:inherit;font-size:13px;font-weight:800;padding:7px 8px;border-radius:10px;border:0;background:rgba(5,10,24,.75);color:#fff;z-index:2;display:none;opacity:.55}
+#m3dbtn.show{display:block}#m3dbtn.on{opacity:1;background:#2563eb}   /* кнопка «3D» — только администратору (показывает сервер) */
+body:not(.m3d) #m3fsb{display:none}body.textonly #c3,body.textonly #tags3,body.textonly #m3dbtn,body.textonly #m3msg,body.textonly #m3fsb{display:none}
 #label{position:absolute;left:50%;top:8px;transform:translateX(-50%);background:rgba(5,10,24,.82);border:1px solid #ffffff22;
   padding:6px 12px;border-radius:12px;font-weight:800;font-size:15px;white-space:nowrap;opacity:0;transition:opacity .25s;pointer-events:none;
   max-width:92%;overflow:hidden;text-overflow:ellipsis}
@@ -263,8 +277,8 @@ body.deciding #feed{display:none}
   <div id="clockrow"><span id="clock">0'</span><div id="bar"><div id="fill"></div><i></i></div><span id="derby" hidden>🔥 Дерби</span><span id="period">до свистка</span></div>
   <div id="stats"></div>
 </div>
-<div id="pitchwrap"><canvas id="c"></canvas><div id="status"></div><div id="label"></div><div id="var"><div class="box"><div class="logo"><i></i>VAR</div><div class="txt"><span class="t1"></span><small class="t2"></small></div></div></div><div id="flash"><b>ГОЛ!</b><span></span></div><div id="rpl"><em></em><b><i></i>ПОВТОР<small>×0.5</small></b></div><div id="tvg"><i></i><b></b><span></span></div><div id="smap"></div>
-  <button id="mute" type="button" aria-label="Звук">🔊</button><button id="cam" type="button" aria-label="Камера">🎥</button><button id="txtm" type="button" aria-label="Только текст">📝</button><button id="talk" type="button" aria-label="Чат">💬<b></b></button><div id="bub"></div><div id="note"></div><button type="button" id="exit">🚪 Выйти</button><div id="penres"><b></b><span></span><i></i></div><div id="tip"><span id="tiptx"></span><button type="button" id="tipok">Понятно</button></div></div>
+<div id="pitchwrap"><canvas id="c"></canvas><canvas id="c3"></canvas><div id="tags3"></div><div id="m3msg"></div><div id="m3fps"></div><div id="status"></div><div id="label"></div><div id="var"><div class="box"><div class="logo"><i></i>VAR</div><div class="txt"><span class="t1"></span><small class="t2"></small></div></div></div><div id="flash"><b>ГОЛ!</b><span></span></div><div id="rpl"><em></em><b><i></i>ПОВТОР<small>×0.5</small></b></div><div id="tvg"><i></i><b></b><span></span></div><div id="smap"></div>
+  <button id="mute" type="button" aria-label="Звук">🔊</button><button id="cam" type="button" aria-label="Камера">🎥</button><button id="txtm" type="button" aria-label="Только текст">📝</button><button id="m3dbtn" type="button" aria-label="3D-матч">3D</button><button id="talk" type="button" aria-label="Чат">💬<b></b></button><div id="bub"></div><div id="note"></div><button type="button" id="exit">🚪 Выйти</button><div id="penres"><b></b><span></span><i></i></div><div id="tip"><span id="tiptx"></span><button type="button" id="tipok">Понятно</button></div></div>
 <div id="qbar" hidden></div>
 <div id="qrbar" hidden></div>
 <div id="feed"></div>
@@ -274,6 +288,10 @@ body.deciding #feed{display:none}
 <div id="chat"><div class="hd">💬 Чат с соперником<button type="button" id="chatx" aria-label="Закрыть">✕</button></div><div class="msgs" id="msgs"></div><div class="chips" id="phr"></div><div class="chips emo" id="emo"></div><form id="chatf"><input id="chati" maxlength="120" autocomplete="off" enterkeyhint="send" placeholder="Сообщение…"><button type="submit">➤</button></form><div class="err" id="chate"></div></div>
 <script>
 'use strict';
+/* 3D-матч (этап 0, 01.12.2026): «второй рисовальщик» поверх той же логики (m3d.js). ВЫКЛЮЧЕН у всех: без включения страница не
+   запрашивает ни одного файла 3D. Включить может только администратор — кнопку «3D» открывает сервер после проверки подписи
+   Telegram (сообщение {type:'m3d'}, app/match_room.py); параметру адреса не верим (кроме проверки на своём компьютере). */
+const M3D = window.M3D = {want: false, both: false, on: false, allowed: false, loaded: false, render: () => {}, fit: null};
 /* Живой матч — зритель. Всё считает бот: страница получает состояние и события минуты и только показывает их.
    Поле вертикальное: хозяева (команда 0) внизу и атакуют вверх, гости (1) — сверху вниз. */
 const W = 600, H = 840, M = 26;                       // логические размеры поля и отступ до линий
@@ -599,7 +617,7 @@ function leave(p, gait) {
   if (holder === k) holder = null;
   if (ball.recv === k) ball.recv = null;
   if (carry === k) carry = null;
-  if (fetch && fetch.k === k) fetch = null;
+  if (ballFetch && ballFetch.k === k) ballFetch = null;
   if (acquire && (acquire.k === k || acquire.f === k)) acquire = null;
   p.pose = null; p.face = null; p.enter = false;
   p.gone = {k, sp: SPD[gait] || SPD.walk, t0: performance.now()};
@@ -1164,14 +1182,14 @@ function heavyTouch(r) {
 }
 /* Мяч сам не ездит: его можно только отдать пасом, выбить, отобрать или подобрать. Перед стандартом игрок бежит к мячу,
    берёт его (в ноги или в руки), несёт к месту и ставит — и только потом бьёт. */
-let fetch = null;                          // {k, hands} — игрок бежит к ничейному мячу и берёт его
+let ballFetch = null;                          // {k, hands} — игрок бежит к ничейному мячу и берёт его
 let carry = null;                          // ключ игрока, несущего мяч в руках
 let acquire = null;                        // {k, f} — мяч должен оказаться у игрока k: пас партнёра, отбор или подбор
 function fetchBall(p, hands) {
-  if (!p) { fetch = null; return; }
-  fetch = {k: key(p.t, p.s), hands: !!hands};
-  if (holder && holder !== fetch.k) holder = null;      // на остановке игры мяч бросают — он лежит, где был
-  if (ball.recv && ball.recv !== fetch.k) ball.recv = null;
+  if (!p) { ballFetch = null; return; }
+  ballFetch = {k: key(p.t, p.s), hands: !!hands};
+  if (holder && holder !== ballFetch.k) holder = null;      // на остановке игры мяч бросают — он лежит, где был
+  if (ball.recv && ball.recv !== ballFetch.k) ball.recv = null;
 }
 function placeBall(pt) {                   // опустил мяч из рук на точку; не дошёл до неё — докатывает мяч ногой
   const d = Math.hypot(pt.x - ball.x, pt.y - ball.y);
@@ -1181,10 +1199,10 @@ function placeBall(pt) {                   // опустил мяч из рук 
 function ballLoose(now) { return !holderP() && (now - ball.t0 >= ball.d || ball.h < 4) && !throwIn && ref.job !== 'carry'; }
 function getBall(p) { acquire = p ? {k: key(p.t, p.s), f: null} : null; }
 function fetchTick(now) {
-  if (!fetch) return;
-  const f = players[fetch.k];
-  if (!f || holder === fetch.k) { fetch = null; return; }
-  if (ballLoose(now) && dd(f, ball) < 13) { const h = fetch.hands; fetch = null; giveBall(f); if (h) carry = key(f.t, f.s); }
+  if (!ballFetch) return;
+  const f = players[ballFetch.k];
+  if (!f || holder === ballFetch.k) { ballFetch = null; return; }
+  if (ballLoose(now) && dd(f, ball) < 13) { const h = ballFetch.hands; ballFetch = null; giveBall(f); if (h) carry = key(f.t, f.s); }
 }
 function acquireTick(now) {
   const A = acquire;
@@ -1232,7 +1250,7 @@ function handOver(p) {                     // мяч должен попасть
 }
 function forceBall() {                     // эпизод затянулся (игроки не успели) — довести мяч до адресата
   if (acquire) { const p = players[acquire.k]; if (acquire.f) delete focus[acquire.f]; acquire = null; if (p) handOver(p); }
-  if (fetch) { const p = players[fetch.k], h = fetch.hands; fetch = null; if (p) { handOver(p); if (h && holder === key(p.t, p.s)) carry = holder; } }
+  if (ballFetch) { const p = players[ballFetch.k], h = ballFetch.hands; ballFetch = null; if (p) { handOver(p); if (h && holder === key(p.t, p.s)) carry = holder; } }
 }
 function holderP() { return holder ? players[holder] || null : null; }
 /* Характер игроков: бот присылает грубые уровни 0/1/2 (пас pa, защита df, удар sh, вратарство kp), сцена ставит по ним
@@ -1945,7 +1963,7 @@ function quickMiss(a) {
     if (v === 'sky') ball.hEnd = 28;
     else if (v === 'near') ball.hEnd = rnd(3, 10);
     else if (v === 'slice') ball.cv = side * rnd(14, 22);
-    else { ball.d = Math.min(1350, ball.d * 1.7); ball.arc = 1; ball.cv = 0; crowdOoh(false); if (gk) { delete focus[kOf(gk)]; fetchBall(gk, true); fetch.quick = true; fetch.act = a; } }   // слабо: мяч катится мимо, трибуны вздыхают сразу, вратарь идёт забирать
+    else { ball.d = Math.min(1350, ball.d * 1.7); ball.arc = 1; ball.cv = 0; crowdOoh(false); if (gk) { delete focus[kOf(gk)]; fetchBall(gk, true); ballFetch.quick = true; ballFetch.act = a; } }   // слабо: мяч катится мимо, трибуны вздыхают сразу, вратарь идёт забирать
   })];
   steps.push({d: 450, poss: d, run: () => { label(SHOWS[v]); if (v !== 'weak') crowdOoh(v === 'near'); chanceReact('miss', a); }});
   steps.push({d: v === 'sky' ? 500 : 200, poss: d, run: () => {
@@ -1953,14 +1971,14 @@ function quickMiss(a) {
     const gk = gkOf(), now = performance.now();
     if (v === 'slice') {                         // вбрасывание обороняющихся — сразу, в шаге сцены (без таймера: он не знает о паузах
       const left = side < 0;                     // сцены, а до него мяч за бровкой был ничей и «фон» мог его подобрать)
-      holder = null; ball.recv = null; fetch = acquire = null;
+      holder = null; ball.recv = null; ballFetch = acquire = null;
       throwIn = {t: d, spot: {x: left ? M - 3 : W - M + 3, y: to.y}, left, taker: null, at: 0};
       restart = {t: d, until: now + 9000};
       return;
     }
     restart = {t: d, until: now + 2600};         // соперники отходят, вратарь быстро вводит мяч
     if (v === 'sky') { const sp = at(d, .055, rnd(.42, .58)); moveBall(sp, 760, 30, 'ease'); if (gk) focus[kOf(gk)] = {x: sp.x, y: sp.y, sp: 'jog'}; }   // мяч с трибуны возвращают в площадь
-    if (gk && holder !== kOf(gk)) { fetchBall(gk, true); fetch.quick = true; fetch.act = a; }   // quick — следующий эпизод от бота его не ждёт
+    if (gk && holder !== kOf(gk)) { fetchBall(gk, true); ballFetch.quick = true; ballFetch.act = a; }   // quick — следующий эпизод от бота его не ждёт
   }});
   return steps;
 }
@@ -2009,7 +2027,7 @@ function build(a) {
         whistle(a.w !== 'start'); label(a.w === 'start' ? '🏟 Стартовый свисток!' : a.w === 'half' ? '⏸ Перерыв' : '⏹ Финальный свисток');
         focus = {}; crowd = null;
         if (a.w === 'start') kickoff(a.k || 0);
-        else { restart = null; holder = null; fetch = acquire = null; ref.job = 'fetch'; ref.dest = CENTER; }   // свисток — судья забирает мяч и ставит на центр
+        else { restart = null; holder = null; ballFetch = acquire = null; ref.job = 'fetch'; ref.dest = CENTER; }   // свисток — судья забирает мяч и ставит на центр
         if (a.w === 'start') { lightFlares(0, 3, 4200); lightFlares(1, 2, 4200); }      // стартовый свисток — фанаты зажигают
       }});
       break;
@@ -2058,7 +2076,7 @@ function build(a) {
       // повтор (если сцена не отстаёт): шаг ждёт, пока он идёт; без повтора — проходит сразу
       steps.push({d: 0, real: true, max: () => replay ? replay.end - performance.now() + 600 : 0, run: () => startReplay(a, goalAt, into), wait: () => !replay});
       let tk = null;
-      steps.push({d: 0, max: 3500, wait: () => !fetch});
+      steps.push({d: 0, max: 3500, wait: () => !ballFetch});
       steps.push({d: 900, poss: 1 - a.t, run: () => {           // и выбивает его к центру — свой игрок принимает и ставит на точку
         focus = {}; crowd = null;                                  // праздник окончен — все расходятся по своим половинам
         restart = {t: 1 - a.t, until: performance.now() + 16000, kick: true};
@@ -2127,11 +2145,11 @@ function build(a) {
       }, poss: d});
       if (fkShot && !wood) {                     // штрафной мимо — мяч вводят быстро, без долгого удара от ворот: время — живой игре
         steps.push({d: 200, poss: d, run: () => { focus = {}; crowd = null; rh.last = null; restart = {t: d, until: performance.now() + 2600};
-          const gk = gkOf(); if (gk && holder !== kOf(gk)) { fetchBall(gk, true); fetch.quick = true; fetch.act = a; } }});
+          const gk = gkOf(); if (gk && holder !== kOf(gk)) { fetchBall(gk, true); ballFetch.quick = true; ballFetch.act = a; } }});
         break;
       }
       // удар от ворот: вратарь сходит за мяч, несёт его в руках, ставит в площадь и выбивает партнёру
-      steps.push({d: 0, max: 3500, poss: d, run: () => { focus = {}; restart = {t: d, until: performance.now() + 9000}; fetchBall(gkOf(), true); }, wait: () => !fetch});
+      steps.push({d: 0, max: 3500, poss: d, run: () => { focus = {}; restart = {t: d, until: performance.now() + 9000}; fetchBall(gkOf(), true); }, wait: () => !ballFetch});
       steps.push({d: 0, max: 3500, run: () => { const gk = gkOf(); if (gk) focus[key(gk.t, gk.s)] = {x: spot.x, y: spot.y, sp: 'jog'}; },
                   wait: () => { const gk = gkOf(); return !gk || dd(gk, spot) < 8; }});
       steps.push({d: 900, rest: () => rhRest(d), run: () => {        // rest — вратарь тянет время перед ударом от ворот (обрывается эпизодом)
@@ -2297,11 +2315,11 @@ function build(a) {
         camTo(1.55, 9000, 'ball', a.t, false, nearRot(aimUp(flag, at(a.t, .86, .5))));   // от флажка на ворота
         taker = nearestTo(ball, teamPlayers(a.t, true).filter(q => q.s !== a.next));
         if (a._late || speed() > 1) {             // сцена не успевает: мяч к флажку бросает мальчик за воротами, подающий сразу бежит туда
-          fetch = null;
+          ballFetch = null;
           moveBall(off, clamp(dd(ball, off) / 380 * 1000, 300, 1100), Math.min(40, dd(ball, off) * .12), 'ease');
         } else fetchBall(taker, true);
         crowd = {t: a.t, to: at(a.t, .86, .5), kind: 'box', xf};
-      }, wait: () => !fetch});
+      }, wait: () => !ballFetch});
       steps.push({d: 0, max: 3500, run: () => { if (taker) focus[k(taker)] = {x: off.x, y: off.y, sp: 'run'}; },
                   wait: () => !taker || dd(taker, off) < 8});
       steps.push({d: 1400, run: () => {                  // ставит мяч в сектор, отходит; в штрафной расходятся под розыгрыш
@@ -2404,7 +2422,7 @@ function build(a) {
         fetchBall(taker, true); camTo(1.6, 7000, 'ball', a.t, false, nearRot(aimUp(spot, goalOf(a.t))));   // из-за мяча на ворота
         playOf('fk', a);
         crowd = {t: 1 - a.t, to: lerpPt(spot, goalOf(a.t), .2), kind: 'wall'}; refTo(near(spot, 40), 7000);
-      }, wait: () => !fetch});
+      }, wait: () => !ballFetch});
       steps.push({d: 0, max: 3500, run: () => { if (taker) focus[key(taker.t, taker.s)] = {x: spot.x, y: spot.y, sp: 'jog'}; },
                   wait: () => !taker || dd(taker, spot) < 8});
       steps.push({d: 1500, run: () => { placeBall(spot); if (taker) focus[key(taker.t, taker.s)] = lerpPt(spot, goalOf(1 - a.t), 20 / Math.max(1, dd(spot, goalOf(1 - a.t))));
@@ -2424,7 +2442,7 @@ function build(a) {
         crowd = {t: -1, kind: 'clearbox', att: a.t}; haptic('heavy'); refTo(at(a.t, .8, .78), 8000);
         const gk = teamPlayers(1 - a.t).find(p => p.gk); if (gk) focus[key(gk.t, gk.s)] = at(1 - a.t, .01, .5);
         taker = (a.next !== undefined && P(a.t, a.next)) || nearestTo(spot, teamPlayers(a.t, true)); fetchBall(taker, true);
-      }, wait: () => !fetch});
+      }, wait: () => !ballFetch});
       steps.push({d: 0, max: 3500, run: () => { if (taker) focus[key(taker.t, taker.s)] = {x: spot.x, y: spot.y, sp: 'jog'}; },
                   wait: () => !taker || dd(taker, spot) < 8});
       steps.push({d: 1500, run: () => { placeBall(spot); if (taker) focus[key(taker.t, taker.s)] = lerpPt(spot, goalOf(1 - a.t), 24 / Math.max(1, dd(spot, goalOf(1 - a.t)))); }});
@@ -2530,7 +2548,7 @@ function build(a) {
         offLine = {y: at(a.t, ld, .5).y, x: spot.x, ay: spot.y, t0: performance.now(), until: performance.now() + 2600};
         flagUp(spot, a.t, 2600); whistle(); refSig('point', 1500, atkDir(d));   // рука судьи — в сторону штрафного
         label('🚩 Офсайд · ' + (p && p.t === a.t ? `№${p.n} ${p.nm}` : tag(a.t, a.s)), 2200);
-        focus = {}; holder = null; acquire = fetch = null;
+        focus = {}; holder = null; acquire = ballFetch = null;
         if (ball.recv || performance.now() - ball.t0 < ball.d) moveBall(near(spot, 8), 320, 0, 'out'); else ball.recv = null;
         if (p && lifeOK()) lifePose(p, 'up', 1000);          // нарушитель разводит руками
         for (const q of line) if (lifeOK() && q !== line[0]) lifePose(q, 'point', 900);   // защитники показывают на лайнсмена
@@ -2634,7 +2652,7 @@ function build(a) {
       if (off && a.what === 'pen') {                     // пенальти отменён: бьющий и штрафная расходятся, вратарь забирает мяч с точки и вводит его
         const d = 1 - a.t, gkOf = () => teamPlayers(d).find(p => p.gk);
         steps.push({d: 0, max: 4000, poss: d, run: () => { focus = {}; crowd = null; restart = {t: d, until: performance.now() + 9000}; fetchBall(gkOf(), true); },
-                    wait: () => !fetch});
+                    wait: () => !ballFetch});
         steps.push({d: 900, poss: d, run: () => {
           const gk = gkOf(); if (!gk || holder !== key(gk.t, gk.s)) { restart = null; return; }
           const mates = teamPlayers(d, true).sort((x, y) => dd(x, gk) - dd(y, gk)), to2 = mates[Math.floor(rnd() * Math.min(2, mates.length))];
@@ -2711,7 +2729,7 @@ function freeKickSteps(a) {                // рядовой фол: мяч на
     v = P(t, a.v);                                                   // на поле — к моменту штрафного (замена в той же минуте)
     const sp = a._spot || {x: ball.x, y: ball.y};
     spot = {x: clamp(sp.x, M + 10, W - M - 10), y: clamp(sp.y, M + 10, H - M - 10)};
-    holder = null; ball.recv = null; acquire = fetch = null;
+    holder = null; ball.recv = null; acquire = ballFetch = null;
     restart = {t, until: performance.now() + 8000};                  // соперники отходят от мяча
     tk = nearestTo(spot, teamPlayers(t, true).filter(q => q !== v)) || v;   // бьёт не тот, кто лежал
     if (tk) focus[kOf(tk)] = {x: spot.x, y: spot.y, sp: 'run'};
@@ -3183,7 +3201,7 @@ function updatePlay(now) {
     else if (!step && rh.last) { rhEnd(rh.last, now); rh.last = null; }   // эпизоды доиграны — после опасного момента пауза, после гола спокойная разводка
     if (step && !step.tick && throwIn) { if (throwIn.taker) delete focus[throwIn.taker]; throwIn = null; restart = null; }   // эпизод от бота важнее (итог минуты — не эпизод: аут доигрывается)
     if (step && pendingKick && pendingKick.bg) pendingKick = null;
-    if (step && step.act && fetch && fetch.quick && fetch.act !== step.act) fetch = null;   // вратарь шёл за мячом после короткого показа — новый эпизод важнее
+    if (step && step.act && ballFetch && ballFetch.quick && ballFetch.act !== step.act) ballFetch = null;   // вратарь шёл за мячом после короткого показа — новый эпизод важнее
     if (step && ref.job) refDrop();                  // новый эпизод — мяч у игроков, судья его больше не держит
     if (step) {
       if (step.poss !== undefined && step.poss !== null) poss = step.poss;
@@ -3255,7 +3273,7 @@ function updatePlay(now) {
   rhythmTick(now);
   if (!step && S && S.phase === 'play' && !stopped && now > nextIdle && !restart) director(now);
   // кто прессингует и кто бежит к ничейному мячу (раз в кадр)
-  const free = !holderP() && !ball.recv && now - ball.t0 >= ball.d && !throwIn && !fetch && !ref.job;
+  const free = !holderP() && !ball.recv && now - ball.t0 >= ball.d && !throwIn && !ballFetch && !ref.job;
   if (!plan || now - plan.at > 250) {
     const old = plan || {press: [null, null]};
     plan = {press: [null, null], press2: [null, null], chase: [null, null], support: [null, null], spot: [null, null], overlap: [null, null],
@@ -3378,7 +3396,7 @@ function updatePlay(now) {
 }
 function spaceOut(list, tg) {              // партнёры без особой задачи не стоят кучкой: держат дистанцию ~3,5 м
   if (crowd || brawl || !S || S.phase !== 'play') return;
-  const busy = p => { const k = key(p.t, p.s); return p.gk || !!focus[k] || !!(dissent && dissent.map[k]) || holder === k || ball.recv === k || !!(fetch && fetch.k === k)
+  const busy = p => { const k = key(p.t, p.s); return p.gk || !!focus[k] || !!(dissent && dissent.map[k]) || holder === k || ball.recv === k || !!(ballFetch && ballFetch.k === k)
     || !!(plan && (plan.press[p.t] === p || plan.press2[p.t] === p || plan.chase[p.t] === p)); };
   const MIN = 78, field = list.filter(p => !p.gk);
   for (let it = 0; it < 2; it++) for (let i = 0; i < field.length; i++) for (let j = i + 1; j < field.length; j++) {
@@ -3563,7 +3581,7 @@ function rhPhase(t) { return rh.on && rh.t === t ? rh.ph : 'build'; }   // фа�
 function rhPace(p, T) {                    // шаг игрока без особой задачи по ритму: спокойно — шагом/трусцой, атака — бегом
   if (!rh.on || restart || crowd || throwIn || brawl) return T;
   const k = key(p.t, p.s);
-  if (p.gk || focus[k] || ball.recv === k || holder === k || (fetch && fetch.k === k)
+  if (p.gk || focus[k] || ball.recv === k || holder === k || (ballFetch && ballFetch.k === k)
       || (plan && (plan.chase[p.t] === p || plan.press[p.t] === p || plan.press2[p.t] === p || plan.overlap[p.t] === p))) return T;
   const mine = p.t === rh.t, sp = T.sp || 'jog';
   if (rh.ph === 'breath') return {...T, sp: dd(p, T) > 160 ? 'jog' : 'walk'};          // переводят дух: отходят шагом
@@ -3582,7 +3600,7 @@ function rhRest(t) {                       // сколько потянуть в
 function director(now) {
   const hp = holderP();
   if (!hp) {
-    if (now - ball.t0 < ball.d || ball.recv || fetch || ref.job) return;
+    if (now - ball.t0 < ball.d || ball.recv || ballFetch || ref.job) return;
     const p = nearestTo(ball, Object.values(players));          // ничейный мяч — подбирает тот, кто добежал
     if (p && dd(p, ball) < 18) giveBall(p);
     return;
@@ -3742,7 +3760,7 @@ function updateThrow(now) {
 function targetOf(p, now) {
   const T = target0(p, now);
   const k = key(p.t, p.s), toBall = (plan && plan.chase[p.t] === p) || ball.recv === k;     // за мячом — хоть к самой линии
-  if (S && !halfOn() && !focus[k] && !crowd && !(fetch && fetch.k === k) && !toBall) {   // без особой задачи — в пределах линий поля
+  if (S && !halfOn() && !focus[k] && !crowd && !(ballFetch && ballFetch.k === k) && !toBall) {   // без особой задачи — в пределах линий поля
     T.x = clamp(T.x, M + 6, W - M - 6); T.y = clamp(T.y, M + 4, H - M - 4);
   }
   // стандарт (вбрасывание, штрафной, удар от ворот): соперники отходят от мяча на ~9 м
@@ -3760,7 +3778,7 @@ function targetOf(p, now) {
 function recover(p, T, now) {
   const k = key(p.t, p.s);
   // в эпизоде от бота шаги ждут игроков (добежал, взял мяч) — их бег не трогаем, иначе эпизод затянется
-  if (step || p.gk || focus[k] || ball.recv === k || holder === k || (fetch && fetch.k === k) || (acquire && (acquire.k === k || acquire.f === k))
+  if (step || p.gk || focus[k] || ball.recv === k || holder === k || (ballFetch && ballFetch.k === k) || (acquire && (acquire.k === k || acquire.f === k))
       || crowd || restart || throwIn || brawl || !S || S.phase !== 'play' || stopped) return T;
   if (tired(p) && T.sp === 'sprint' && !(plan && plan.chase[p.t] === p)) T = {...T, sp: 'run'};
   if (poss === p.t || (rh.on && rh.ph === 'breath') || (plan && (plan.press[p.t] === p || plan.press2[p.t] === p))) return T;
@@ -3772,9 +3790,9 @@ function recover(p, T, now) {
 }
 function target0(p, now) {
   const k = key(p.t, p.s), f = focus[k];
-  if (fetch && fetch.k === k) {                                 // бежит за ничейным мячом (за улетевшим — туда, где он опустится)
+  if (ballFetch && ballFetch.k === k) {                                 // бежит за ничейным мячом (за улетевшим — туда, где он опустится)
     const fly = now - ball.t0 < ball.d;
-    return {x: fly ? ball.tx : ball.x, y: fly ? ball.ty : ball.y, sp: fetch.hands ? 'run' : 'sprint'};
+    return {x: fly ? ball.tx : ball.x, y: fly ? ball.ty : ball.y, sp: ballFetch.hands ? 'run' : 'sprint'};
   }
   // пас летит ему — к мячу, а не на свою точку; мяч уже лежит, а он не успел к нему (бежал открываться) — тоже к мячу:
   // иначе он убегает на свою точку, мяч ждёт его, пока шаг эпизода не «довезёт» мяч, и сцена отстаёт от бота
@@ -3943,7 +3961,7 @@ function cornerSpot(p) {                   // угловой: каждому с�
   const t = crowd.t, side = crowd.xf ? 1 : 0;   // линия штрафной, подбор; оборона — ближняя штанга и опека: между соперником и воротами
   const near = side ? .62 : .38, far = side ? .36 : .64;
   const spots = [[.93, near], [.87, .5], [.9, far], [.73, .5], [.8, side ? .2 : .8], [.62, .5]];
-  const att = teamPlayers(t, true).filter(q => !focus[key(q.t, q.s)] && !(fetch && fetch.k === key(q.t, q.s))).sort((a, b) => a.s - b.s);
+  const att = teamPlayers(t, true).filter(q => !focus[key(q.t, q.s)] && !(ballFetch && ballFetch.k === key(q.t, q.s))).sort((a, b) => a.s - b.s);
   const now = performance.now(), wait = now - ball.t0 > ball.d && !holderP();   // мяч поставлен, подача ещё не ушла
   if (p.t === t) {                                // ждёт подачу не столбом: качается на месте, ложный шаг — уйти от опеки
     const i = att.indexOf(p), sp = spots[Math.max(0, i) % spots.length], pt = at(t, sp[0], sp[1]);
@@ -4007,7 +4025,7 @@ function onState(m) {                      // полное состояние: �
   S = m.state; lastSeq = m.seq; if (!S) { note('Матч ещё не начался'); return; }
   shown = JSON.parse(JSON.stringify(S));
   queue = []; step = null; focus = {}; crowd = null; stopped = false; fan = pyro = null; holder = null; restart = null;
-  fetch = acquire = carry = null; ref.job = ref.dest = null;
+  ballFetch = acquire = carry = null; ref.job = ref.dest = null;
   gone = []; subBoard = null; foam = null; offLine = null; endReplay(); REC.buf = [];                 // перезаход — без анимаций ухода и повтора
   if (medic) { medic.p.lie = false; medic = null; }                                    // и без врачей (унесённый остаётся у тоннеля)
   syncLineup(); feedEl.textContent = ''; addFeed(m.feed || [], false);
@@ -4443,6 +4461,7 @@ function fit() {
   pitchImg = drawPitch(HQW(), HQH());
   if (stands) stands.cache = null;
   const pen = $('pen'); pen.style.top = top + 'px';
+  if (M3D.fit) M3D.fit(cw, ch);                   // размер поля — 3D-слою
 }
 /* С панелью решений (перерыв, мини-игра, окно решений) поле занимает всё место над её содержимым, но не меньше 34% экрана.
    Содержимое панели поменялось (мини-игра, вкладка, кнопки) — пересчёт, только если высота правда изменилась. */
@@ -4767,10 +4786,7 @@ function restPose(p, v) {
   return !p.gk && v < .15 && tired(p) && p.tl !== 'engine' && !!S
     && (stopped || S.phase !== 'play' || !!restart || !!throwIn || (rh.on && rh.ph === 'breath') || (!!crowd && crowd.kind !== 'box' && crowd.kind !== 'wall')) ? 'knees' : null;
 }
-function drawPlayer(p, now) {
-  // фигурка сверху: четыре тени от прожекторов, ноги в беге, шорты, руки, футболка с объёмом, голова с причёской
-  const tm = S.teams[p.t];
-  const K = kitOf(p.t), kit = p.gk ? K.gk : K, shirt = kit.c1;
+function figTick(p, now) {                    // курс, шаг и поза фигуры (было начало drawPlayer) — общие для 2D и 3D
   const down = p.lie || p.hurt ? true : downed && downed.k === key(p.t, p.s) && now < downed.until && (downed.roll ? 'roll' : true);   // roll — катается, за лицо; lie/hurt — травма
   const active = !!focus[key(p.t, p.s)];
   const v = Math.hypot(p.vx || 0, p.vy || 0);
@@ -4790,6 +4806,14 @@ function drawPlayer(p, now) {
   // выдохся (< 35% сил): в остановке игры стоит, упёршись руками в колени
   // (остановка, окно решения, стандарт, аут, передышка после момента, после гола); «Мотор» не выдыхается
   if (!pz && !down) pz = restPose(p, v);
+  p.f3 = {down, active, v, pz, L, at: now};             // для 3D: что показала бы 2D-фигура в этом кадре
+  return p.f3;
+}
+function drawPlayer(p, now) {
+  // фигурка сверху: четыре тени от прожекторов, ноги в беге, шорты, руки, футболка с объёмом, голова с причёской
+  const tm = S.teams[p.t];
+  const K = kitOf(p.t), kit = p.gk ? K.gk : K, shirt = kit.c1;
+  const {down, active, v, pz, L} = figTick(p, now);
   g.save(); g.translate(p.x, p.y); g.scale(PS, PS);
   if (!drawPlayer.sg) {
     drawPlayer.sg = g.createLinearGradient(0, 0, 22, 0); drawPlayer.sg.addColorStop(0, 'rgba(0,0,0,.32)'); drawPlayer.sg.addColorStop(1, 'rgba(0,0,0,0)');
@@ -5698,10 +5722,14 @@ function crowdFlashes(now) {                       // вспышки телеф�
     g.fillStyle = gl; g.fillRect(p.x - 6, p.y - 6, 12, 12);
   }
 }
-function drawRef(now) {                         // судья: чёрная форма; при карточке — поднятая рука с карточкой
-  if (ref.x < TUNNEL.x + 6) return;
+function refTick(now) {                         // курс и шаг судьи (было начало drawRef) — общие для 2D и 3D
   const v = Math.hypot(ref.ux, ref.uy), ang = ref.face && now < ref.face.until ? ref.face.a : v > 8 ? Math.atan2(ref.uy, ref.ux) : Math.atan2(ball.y - ref.y, ball.x - ref.x);
   ref.ang = ref.ang === undefined ? ang : turn(ref.ang, ang, .12); ref.stride = (ref.stride || 0) + Math.min(v / 60, 4) * .2;
+  return v;
+}
+function drawRef(now) {                         // судья: чёрная форма; при карточке — поднятая рука с карточкой
+  if (ref.x < TUNNEL.x + 6) return;
+  const v = refTick(now);
   g.fillStyle = 'rgba(0,0,0,.28)'; g.beginPath(); g.ellipse(ref.x, ref.y, 9 * PS, 5.5 * PS, 0, 0, 7); g.fill();
   const card = ref.card && now < ref.card.until, vp = ref.varPose && now < ref.varPose.until ? ref.varPose.k : null;
   if (ref.monitor && now < ref.monitor.until && dd(ref, MONITOR_SPOT) < 12 && !vp) ref.ang = 0;     // смотрит в экран
@@ -6971,12 +6999,56 @@ function waveTick(now) {                           // волна — раз в 1
   if (wave && waveAt(now) > wave.laps + .15) wave = null;
   if (!wave && (S.phase === 'play' || S.phase === 'half') && !stopped && now > nextWave) { if (nextWave) startWave(now); nextWave = now + rnd(60000, 110000) * (S.derby ? .55 : 1); }
 }
+/* 3D-матч: кадр 3D — те же шаги логики, что в frame() (повтор, камера-режиссёр, волна и прыжки трибун, барабаны, звук,
+   сроки эффектов, которые в 2D гаснут внутри рисования), но вместо 2D-холста рисует M3D.render (m3d.js).
+   ВАЖНО: новый эффект, который гаснет внутри 2D-рисования, — добавить его срок в expire3d, иначе в 3D он «повиснет». */
+function expire3d(now) {
+  pops = pops.filter(p => now < p.t0 + p.life);
+  if (netHit && (now - netHit.t0) / 1200 > 1) netHit = null;
+  if (offLine && now > offLine.until) offLine = null;
+  if (foam && now > foam.until) foam = null;
+  if (subBoard && now > subBoard.until) subBoard = null;
+  divots = divots.filter(d => now - d.t0 < 8000);
+  if (fan && now - fan.t0 > 5800) fan = null;
+  if (pyro && now - pyro.t0 > 8000) pyro = null;
+  flares = flares.filter(f => now - f.t0 < f.life + 2500);
+  flashes = flashes.filter(f => now - f.t0 < 140);
+}
+function frame3d(now) {
+  const R = replay ? replaySample(now) : null, live = R && {bx: ball.x, by: ball.y, bh: ball.h, rx: ref.x, ry: ref.y};
+  if (R) { ball.x = R.bx; ball.y = R.by; ball.h = R.bh; ref.x = R.rx; ref.y = R.ry; }
+  camUpdate(now, clamp((now - (camUpdate.last || now)) / 1000, 0, .05)); camUpdate.last = now;
+  if (S) {
+    buildStands();
+    if (wave && waveAt(now) > wave.laps + .15) wave = null;
+    waveSound(now);
+    if (jump && now > jump.until) jump = null;
+    waveTick(now);
+    if (S.derby && !perf.lite && S.phase === 'play' && !stopped && now > derbyFire) {
+      if (derbyFire) lightFlares(Math.random() < .5 ? 0 : 1, 2, 3800);
+      derbyFire = now + rnd(16000, 30000);
+    }
+    camIdle(now);
+    updateDrums(now);
+    ambTick();
+    for (const p of (R ? R.list : [...Object.values(players), ...gone])) if (p.x > TUNNEL.x + 6) figTick(p, now);
+    if (ref.x >= TUNNEL.x + 6) refTick(now);
+  }
+  expire3d(now);
+  fx = fx.filter(f => now - f.t0 < f.life);
+  if (fx.length > 600) fx.splice(0, fx.length - 600);
+  if (!$('pen').classList.contains('on')) M3D.render(now, R);   // окно пенальти закрывает поле — 3D не рисуем (логика идёт)
+  cards = cards.filter(c => now < c.until);
+  if (live) { ball.x = live.bx; ball.y = live.by; ball.h = live.bh; ref.x = live.rx; ref.y = live.ry; }
+  if (S && S.left !== undefined && now % 1000 < 20) renderStatus();
+}
 function frame(now) {
   requestAnimationFrame(frame);
   perfTick(now);
   updatePlay(now);
   lifeTick(now);
   if (!pitchImg || textOnly) return;               // 📝 только текст — поле не рисуем (экономия батареи)
+  if (M3D.on && !M3D.both) { frame3d(now); return; }   // 3D-матч включён (только администратор)
   const R = replay ? replaySample(now) : null, live = R && {bx: ball.x, by: ball.y, bh: ball.h, rx: ref.x, ry: ref.y};
   if (R) { ball.x = R.bx; ball.y = R.by; ball.h = R.bh; ref.x = R.rx; ref.y = R.ry; }   // повтор: рисуем записанное, игра идёт своим чередом
   g.setTransform(1, 0, 0, 1, 0, 0); g.fillStyle = '#060b16'; g.fillRect(0, 0, cv.width, cv.height);
@@ -7058,6 +7130,7 @@ function frame(now) {
   else if (outside && outside.img && (!S || S.phase !== 'half')) { outside.img.width = outside.img.height = 0; outside.img = null; }   // перерыв кончился — картинку округи из памяти
   drawWeather(now);
   drawGrade();
+  if (M3D.on) M3D.render(now, R);                 // 3D из того же кадра (сравнение 2D/3D в проверке, ?cmp=1 на своём компьютере)
   if (live) { ball.x = live.bx; ball.y = live.by; ball.h = live.bh; ref.x = live.rx; ref.y = live.ry; }
   if (S && S.left !== undefined && now % 1000 < 20) renderStatus();
 }
@@ -7726,6 +7799,7 @@ function connect() {
     else if (m.type === 'bot_left') note('Бот переподключается — матч продолжится, подождите…');
     else if (m.type === 'hint') showTip(m.text);
     else if (m.type === 'learn') onLearn(m);
+    else if (m.type === 'm3d') { if (m.on === true) m3dAllow(); }   // 3D-матч: кнопку открывает только сервер (администратору)
   };
   ws.onclose = e => {
     if (e.code === 4003) { ended = true; note('Этот матч смотрят только его менеджеры.'); return; }
@@ -7736,6 +7810,45 @@ function connect() {
     setTimeout(connect, Math.min(10000, 1500 * retry));
   };
 }
+
+/* ---------------- 3D-матч: выключатель (этап 0) ----------------
+   m3dAllow() — кнопка «3D» появляется: зовёт только ответ сервера {type:'m3d', on:true} (администратор по подписи Telegram) или,
+   на своём компьютере (LOCAL), адрес ?3d=1. Выбор «включено» помнится на устройстве (fm_m3d), но без m3dAllow ничего не делает.
+   m3dStart() — единственное место, где страница начинает качать 3D (модуль m3d.js тянет остальное сам).
+   Нет WebGL / ошибка / мало кадров — m3d.js сам возвращает 2D (fail → M3D.onFail), матч не прерывается. */
+function m3dBtn() { const b = $('m3dbtn'); b.classList.toggle('show', M3D.allowed); b.classList.toggle('on', M3D.on || (M3D.want && !M3D.dead)); }
+function m3dSave(on) { try { localStorage.setItem('fm_m3d', on ? '1' : '0'); } catch (e) {} }
+function m3dStart() {
+  if (!M3D.allowed || M3D.loaded) return;
+  M3D.loaded = M3D.want = true;
+  const s = document.createElement('script'); s.type = 'module'; s.src = 'm3d.js';
+  s.onerror = () => M3D.onFail('файл 3D не загрузился');
+  document.body.appendChild(s);
+}
+M3D.onReady = () => m3dBtn();
+M3D.onFail = why => {                            // 3D не получилось — остаёмся в 2D и не пробуем сами в следующий раз
+  M3D.dead = true; M3D.on = false; M3D.want = false; document.body.classList.remove('m3d', 'm3cmp'); m3dSave(false); m3dBtn();
+  const e = $('m3msg'); if (e) e.classList.remove('on');
+  label('3D недоступно — показываем 2D');
+};
+function m3dAllow() {
+  if (M3D.allowed) return;
+  M3D.allowed = true;
+  let saved = false; try { saved = localStorage.getItem('fm_m3d') === '1'; } catch (e) {}
+  if (saved || (LOCAL && Q.get('3d') === '1')) m3dStart();
+  m3dBtn();
+}
+$('m3dbtn').onclick = () => {
+  if (!M3D.allowed) return;
+  const st = window.__m3;
+  if (M3D.dead) { label('3D недоступно — показываем 2D'); return; }
+  if (!M3D.loaded) { m3dSave(true); m3dStart(); label('3D включается…'); }
+  else if (M3D.on) { if (M3D.exitFS) M3D.exitFS(); M3D.on = false; M3D.want = false; document.body.classList.remove('m3d', 'm3cmp'); m3dSave(false); fit(); label('2D — обычный вид'); }
+  else if (st && st.phase === 'run') { M3D.on = M3D.want = true; document.body.classList.add('m3d'); m3dSave(true); fit(); label('3D включено'); }
+  else { M3D.want = !M3D.want; m3dSave(M3D.want); label(M3D.want ? '3D включается…' : '2D — обычный вид'); }   // ещё грузится
+  m3dBtn();
+};
+if (LOCAL && Q.get('3d') === '1') { M3D.both = Q.get('cmp') === '1'; m3dAllow(); }   // проверка на своём компьютере (tools/sim/scene_3d_check.py)
 
 /* ---------------- ДЕМО без бота: случайный матч, чтобы посмотреть сцену ---------------- */
 function demo() {
