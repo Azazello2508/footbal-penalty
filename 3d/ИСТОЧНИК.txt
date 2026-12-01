@@ -2,6 +2,7 @@
 
 Модели игроков (models/*_match.glb, 30 штук): собраны в Blender надстройкой MPFB на базовых моделях MakeHuman (CC0),
 кожи — сообщество MakeHuman, все CC0: Mindfront, OnlyTheGhosts, MargaretToigo, jartur69 (http://www.makehumancommunity.org).
+Модели для карточки игрока (models/1001…1010_profile.glb, 10 штук, 7,2 МБ; этап 1, 02.12.2026) — те же люди крупнее и подробнее, тот же источник.
 Скелет — 52 кости с именами Mixamo. Сжатие — meshopt + WebP. Форма клуба рисуется в браузере (kit3d.js), в файлах её нет.
 
 Движения (webapp/match/moves_m3.json + moves_m3.bin, 106 клипов):
