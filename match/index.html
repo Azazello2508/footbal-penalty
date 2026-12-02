@@ -7368,7 +7368,9 @@ let pen = null, penFrame = null, penReady = false, penSent = null, penClose = 0;
 const DUELS = ['penalty', 'fk'];                // дуэли во вложенной сцене: пенальти и штрафной у самой штрафной
 const penEl = $('pen');
 function penUrl() { if (Q.get('penframe') === '0') return 'about:blank';     // ?penframe=0 — сцена пенальти «не загрузилась» (проверка итога текстом)
-  return (LOCAL ? '../penalty/' : '../') + '?embed=1' + (Q.get('3d') === '0' ? '&3d=0' : ''); }   // по умолчанию — 3D-сцена; ?3d=0 — только 2D
+  return (LOCAL ? '../penalty/' : '../') + '?embed=1' + (Q.get('3d') === '0' ? '&3d=0' : '')   // по умолчанию — 3D-сцена; ?3d=0 — только 2D
+    + (pen && pen.kicker && pen.kicker.num ? '&kn=' + encodeURIComponent(pen.kicker.num) : '')   // номер бьющего: новая сцена (penalty3d/v2.html) сразу качает его модель
+    + (Q.get('v2') === '0' ? '&v2=0' : ''); }   // ?v2=0 — прежняя 3D-сцена пенальти
 function toFrame(m) { if (penFrame && penReady) try { penFrame.contentWindow.postMessage(m, location.origin); } catch (e) {} }
 function penOpen() {
   clearTimeout(penClose);
@@ -7393,8 +7395,22 @@ function penState() {                         // всё, что нужно сц�
   toFrame({type: 'mute', on: muted});
   toFrame({type: 'state', role: pen.role, kicker: pen.kicker, keeper: pen.keeper, left, picked: pen.picked,
            kind: pen.kind, wall: pen.wall, shorts2: pen.shorts2, spot: pen.spot, weather: pen.weather, light: pen.light || (S && S.light),
-           lie: pen.lie, wall_b: pen.wall_b, lie_b: pen.lie_b, minute: pen.minute, so: pen.so});   // штрафной: стенка, место мяча; погода — дождь/снег в 3D; минута и табло серии — для карточки итога; wall_b/lie_b — телосложения
+           lie: pen.lie, wall_b: pen.wall_b, lie_b: pen.lie_b, minute: pen.minute, so: pen.so, stad: penStad()});   // штрафной: стенка, место мяча; погода — дождь/снег в 3D; минута и табло серии — для карточки итога; wall_b/lie_b — телосложения; stad — стадион матча для новой 3D-сцены
   penSent = pen.wid;
+}
+/* стадион матча для новой 3D-сцены пенальти (penalty3d/v2.html; из football-bot-3D, шаг 5ж): оба клуба (как у трибун: S.teams),
+   заполненность, кто бьёт, в какие ворота (команда 0 атакует верхние), свет и небо в эту минуту, счёт. Прежняя сцена поле не читает. */
+function penStad() {
+  try {
+    if (!S || !Array.isArray(S.teams) || S.teams.length < 2) return null;
+    const T = S.teams, kp = (pen && pen.kicker) || {};
+    let kick = T.findIndex(t => kp.team && t.name === kp.team);
+    if (kick < 0 && typeof S.pen === 'number' && S.phase === 'pen') kick = S.pen ? 1 : 0;
+    if (kick < 0) kick = T.findIndex(t => kp.shirt && t.shirt === kp.shirt);
+    if (kick < 0) kick = 0;
+    return {teams: T.slice(0, 2).map(t => ({name: t.name || '', shirt: t.shirt, shorts: t.shorts, crest: t.crest || null})), fans: S.fans,
+            kick, end: kick, light: lightNow(), sky: skyNow(), score: `${T[0].score || 0}:${T[1].score || 0}`, minute: S.minute};
+  } catch (e) { return null; }
 }
 let penUntil = 0;
 function penText(r) {                       // итог пенальти/штрафного текстом поверх стадиона: исход, подпись, «⏱ Время вышло…»
