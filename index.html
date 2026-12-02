@@ -50,7 +50,7 @@ const EMBED = new URLSearchParams(location.search).get('embed') === '1' && windo
 // Основная сцена — 3D (webapp/penalty3d, на Pages — penalty3d/): та же логика и связь. Нет WebGL, долгая загрузка или мало кадров —
 // 3D сама вернётся сюда с ?3d=0, и тогда остаётся эта 2D-сцена (запасная).
 // ВЫКЛЮЧАТЕЛЬ новой 3D-сцены (этап 2, 02.12.2026): true — у всех открывается penalty3d/v2.html (люди шага 3, стадион 3D-матча);
-// false — у всех прежняя 3D-сцена penalty3d/index.html. Цепочка запасных путей: v2 → прежняя 3D (?v2=0) → эта 2D (?3d=0).
+// false — у всех прежняя 3D-сцена penalty3d/index.html. Запасной путь: v2 → сразу эта 2D (?3d=0); прежнюю 3D со старыми фигурами игрокам не показываем (03.12).
 // ?v2=0 в адресе — принудительно прежняя 3D-сцена (для проверки). Проверка — tools/sim/penalty_3d_check.py.
 const PEN3D_V2 = true;
 const TO3D = new URLSearchParams(location.search).get('3d') !== '0';
