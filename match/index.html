@@ -4421,7 +4421,7 @@ function drawStadium(x) {
   ringPath(x, ST - 3); x.lineWidth = 6; x.strokeStyle = '#0f172a'; x.stroke();             // край крыши
   ringPath(x, ST - 5.5); x.lineWidth = 1; x.strokeStyle = 'rgba(148,163,184,.25)'; x.stroke();
   ringPath(x, 5.5); x.lineWidth = 6.5; x.strokeStyle = '#0b1120'; x.stroke();              // рекламные щиты вокруг газона
-  const ads = [['ЛИГА ДРУЗЕЙ', '#1d4ed8'], ['ФУТБОЛ 5×5', '#b91c1c'], ['ФАН-ЗОНА', '#047857'], ['ТАКТИКА', '#7c3aed'], ['ГОЛ!', '#c2410c']];
+  const ads = [['ЛИГА ДРУЗЕЙ', '#1d4ed8'], ['ФУТБОЛ 7×7', '#b91c1c'], ['ФАН-ЗОНА', '#047857'], ['ТАКТИКА', '#7c3aed'], ['ГОЛ!', '#c2410c']];
   const P5 = ringLen(5.5);
   for (let s = 0, i = 0; s + 60 < P5; s += 74, i++) {
     const [txt, col] = ads[i % ads.length];
@@ -7395,7 +7395,7 @@ function penState() {                         // всё, что нужно сц�
   toFrame({type: 'mute', on: muted});
   toFrame({type: 'state', role: pen.role, kicker: pen.kicker, keeper: pen.keeper, left, picked: pen.picked,
            kind: pen.kind, wall: pen.wall, shorts2: pen.shorts2, spot: pen.spot, weather: pen.weather, light: pen.light || (S && S.light),
-           lie: pen.lie, wall_b: pen.wall_b, lie_b: pen.lie_b, minute: pen.minute, so: pen.so, stad: penStad()});   // штрафной: стенка, место мяча; погода — дождь/снег в 3D; минута и табло серии — для карточки итога; wall_b/lie_b — телосложения; stad — стадион матча для новой 3D-сцены
+           lie: pen.lie, wall_b: pen.wall_b, lie_b: pen.lie_b, kit2: pen.kit2, minute: pen.minute, so: pen.so, stad: penStad()});   // штрафной: стенка, место мяча; погода — дождь/снег в 3D; минута и табло серии — для карточки итога; wall_b/lie_b — телосложения; stad — стадион матча для новой 3D-сцены
   penSent = pen.wid;
 }
 /* стадион матча для новой 3D-сцены пенальти (penalty3d/v2.html; из football-bot-3D, шаг 5ж): оба клуба (как у трибун: S.teams),
