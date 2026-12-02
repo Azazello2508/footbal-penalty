@@ -45,7 +45,8 @@ body.m3d #c3{display:block}body.m3d:not(.m3cmp) #c{visibility:hidden}
 #m3msg{position:absolute;left:50%;top:45%;transform:translate(-50%,-50%);z-index:4;background:rgba(5,10,24,.85);border-radius:12px;padding:8px 14px;font-weight:700;font-size:14px;color:#fff;display:none;text-align:center;pointer-events:none}#m3msg.on{display:block}
 #m3fps{position:absolute;left:4px;bottom:4px;z-index:4;font:11px monospace;color:#a7f3d0;background:rgba(0,0,0,.55);padding:2px 5px;border-radius:5px;display:none;pointer-events:none;white-space:pre}
 #m3dbtn{position:absolute;top:8px;right:146px;font:inherit;font-size:13px;font-weight:800;padding:7px 8px;border-radius:10px;border:0;background:rgba(5,10,24,.75);color:#fff;z-index:2;display:none;opacity:.55}
-#m3dbtn.show{display:block}#m3dbtn.on{opacity:1;background:#2563eb}   /* кнопка «3D» — только администратору (показывает сервер) */
+#m3dbtn.show{display:block}#m3dbtn.on{opacity:1;background:#2563eb}   /* кнопка «3D» — показывает сервер (с 02.12.2026 — всем игрокам) */
+body.m3dok #label:not(.wide){top:46px}   /* с кнопкой «3D» верхний ряд кнопок шире — подпись события уходит под него, а не под кнопки */
 body:not(.m3d) #m3fsb{display:none}body.textonly #c3,body.textonly #tags3,body.textonly #m3dbtn,body.textonly #m3msg,body.textonly #m3fsb{display:none}
 #label{position:absolute;left:50%;top:8px;transform:translateX(-50%);background:rgba(5,10,24,.82);border:1px solid #ffffff22;
   padding:6px 12px;border-radius:12px;font-weight:800;font-size:15px;white-space:nowrap;opacity:0;transition:opacity .25s;pointer-events:none;
@@ -7862,7 +7863,7 @@ function connect() {
     else if (m.type === 'bot_left') note('Бот переподключается — матч продолжится, подождите…');
     else if (m.type === 'hint') showTip(m.text);
     else if (m.type === 'learn') onLearn(m);
-    else if (m.type === 'm3d') { if (m.on === true) m3dAllow(); }   // 3D-матч: кнопку открывает только сервер (администратору)
+    else if (m.type === 'm3d') { if (m.on === true) m3dAllow(m.auto === true); }   // 3D-матч: кнопку открывает только сервер (с 02.12.2026 — всем игрокам; auto — сразу в 3D)
   };
   ws.onclose = e => {
     if (e.code === 4003) { ended = true; note('Этот матч смотрят только его менеджеры.'); return; }
@@ -7877,9 +7878,11 @@ function connect() {
 /* ---------------- 3D-матч: выключатель (этап 0) ----------------
    m3dAllow() — кнопка «3D» появляется: зовёт только ответ сервера {type:'m3d', on:true} (администратор по подписи Telegram) или,
    на своём компьютере (LOCAL), адрес ?3d=1. Выбор «включено» помнится на устройстве (fm_m3d), но без m3dAllow ничего не делает.
+   С 02.12.2026 сервер открывает 3D всем игрокам и шлёт auto: матч сам открывается в 3D, пока игрок не выключил его кнопкой
+   (fm_m3d = '0'; туда же пишет отказ 3D — нет WebGL, ошибка, мало кадров: в следующий раз сразу 2D). Учебный матч — без auto.
    m3dStart() — единственное место, где страница начинает качать 3D (модуль m3d.js тянет остальное сам).
    Нет WebGL / ошибка / мало кадров — m3d.js сам возвращает 2D (fail → M3D.onFail), матч не прерывается. */
-function m3dBtn() { const b = $('m3dbtn'); b.classList.toggle('show', M3D.allowed); b.classList.toggle('on', M3D.on || (M3D.want && !M3D.dead)); }
+function m3dBtn() { const b = $('m3dbtn'); b.classList.toggle('show', M3D.allowed); document.body.classList.toggle('m3dok', M3D.allowed); b.classList.toggle('on', M3D.on || (M3D.want && !M3D.dead)); }
 function m3dSave(on) { try { localStorage.setItem('fm_m3d', on ? '1' : '0'); } catch (e) {} }
 function m3dStart() {
   if (!M3D.allowed || M3D.loaded) return;
@@ -7894,11 +7897,11 @@ M3D.onFail = why => {                            // 3D не получилось
   const e = $('m3msg'); if (e) e.classList.remove('on');
   label('3D недоступно — показываем 2D');
 };
-function m3dAllow() {
+function m3dAllow(auto) {
   if (M3D.allowed) return;
   M3D.allowed = true;
-  let saved = false; try { saved = localStorage.getItem('fm_m3d') === '1'; } catch (e) {}
-  if (saved || (LOCAL && Q.get('3d') === '1')) m3dStart();
+  let saved = null; try { saved = localStorage.getItem('fm_m3d'); } catch (e) {}
+  if (saved === '1' || (auto && saved !== '0') || (LOCAL && Q.get('3d') === '1')) m3dStart();
   m3dBtn();
 }
 $('m3dbtn').onclick = () => {
