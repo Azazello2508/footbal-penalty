@@ -339,7 +339,7 @@ async function start(C, ST, A, EXM) {
 
   /* ---------------- фигуры: по ключу «команда:слот:номер»; одна фигура — модель, своя форма (холст 512), скелет, движения ---------------- */
   const figs = new Map();
-  const tags = $('tags3');
+  const tags = $('tags3'), TAG_NUM = Q.get('tagnum') === '1';
   const nameOf = nm => String(nm || '').trim().split(/\s+/).pop();
   function kitSpec(t, gk) {                                 // форма из того же kitOf, что у 2D-фигур
     const k = kitOf(t), x = gk ? k.gk : k;
@@ -648,16 +648,19 @@ async function start(C, ST, A, EXM) {
     // шаг 6о: на общем плане «поля и трибун» плашки меньше (×0,8 — ~12 точек в высоту вместо 15): на 18–20-точечных игроках прежние
     // плашки были с полфигуры и слипались в скоплении; на наездах — как было
     const T6O = Q6O && Q.get('tag6o') !== '0', s = T6O && W6M && C.wideCam ? clamp(hpx / 34, .72, .9) : clamp(hpx / 70, C.wideCam ? 1 : .78, 1.25);
-    f.pl.style.display = vis ? '' : 'none';
-    if (vis && (f.plwK !== f.plk || !f.plw)) { f.plwK = f.plk; f.plw = f.pl.offsetWidth; f.plh = f.pl.offsetHeight; }   // шаг 6к: ширина плашки — только когда сменилась надпись (чтение offsetWidth каждый кадр заставляло браузер пересчитывать раскладку страницы)
-    if (vis && !T6O) f.pl.style.transform = `translate(${(sx - f.plw * s / 2).toFixed(1)}px,${(sy + 3).toFixed(1)}px) scale(${s.toFixed(3)})`;
     const yel = p.y_ > 0, pw = p.pw === undefined ? 100 : p.pw;
     const want = (yel ? 'y' : '') + (pw < 60 && !p.gk ? (pw < 35 ? 'r' : 'w') + Math.round(pw / 5) : '');
-    if (f.plk !== want) { f.plk = want; f.pl.innerHTML = esc(p.n) + (yel ? '<i></i>' : '') + (pw < 60 && !p.gk ? `<b style="width:${Math.max(4, pw)}%;background:${pw < 35 ? '#ef4444' : '#facc15'}"></b>` : ''); }
+    // 02.12, слово владельца «номера игроков можешь убрать внизу»: номера под ногами нет (он на футболке); под игроком остаются только
+    // знаки — жёлтая карточка и полоска усталости, а без них плашки нет вовсе. Вернуть номера — TAG_NUM = true
+    f.pl.style.display = vis && (TAG_NUM || want) ? '' : 'none';
+    if (vis && (f.plwK !== f.plk || !f.plw)) { f.plwK = f.plk; f.plw = f.pl.offsetWidth; f.plh = f.pl.offsetHeight; }   // шаг 6к: ширина плашки — только когда сменилась надпись (чтение offsetWidth каждый кадр заставляло браузер пересчитывать раскладку страницы)
+    if (vis && !T6O) f.pl.style.transform = `translate(${(sx - f.plw * s / 2).toFixed(1)}px,${(sy + 3).toFixed(1)}px) scale(${s.toFixed(3)})`;
+    if (f.plk !== want) { f.plk = want; f.pl.classList.toggle('nn', !TAG_NUM); f.pl.innerHTML = (TAG_NUM ? esc(p.n) : '') + (yel ? '<i></i>' : '') + (pw < 60 && !p.gk ? `<b style="width:${Math.max(4, pw)}%;background:${pw < 35 ? '#ef4444' : '#facc15'}"></b>` : ''); }
     const own = holder === key(p.t, p.s);
     // шаг 6о: фамилия на общем плане — только у владельца мяча (раньше ещё у участников эпизода и лежащих: на мелком плане три-четыре
     // подписи закрывали скопление игроков); на наездах — как было
-    const showNm = vis && sx > 4 && sx < C.size[0] - 4 && (T6O && W6M && C.wideCam ? own : active || down || own);
+    const recv = !holder && ball.recv === key(p.t, p.s);   // 02.12: пас летит — фамилия уже над тем, кому он адресован: видно, куда идёт розыгрыш
+    const showNm = vis && sx > 4 && sx < C.size[0] - 4 && (T6O && W6M && C.wideCam ? own || recv : active || down || own || recv);
     f.nm.style.display = showNm ? '' : 'none';
     if (T6O) { f.tg = vis ? {sx, sy, hy, hpx, s, own, nm: showNm, act: active || own} : null; if (showNm && f.nm.textContent !== p.nm) f.nm.textContent = p.nm; return; }
     if (showNm) { if (f.nm.textContent !== p.nm) f.nm.textContent = p.nm;
