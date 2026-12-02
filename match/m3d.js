@@ -434,7 +434,20 @@ async function start(C, ST, A, EXM) {
      (не под крышей и не в рядах). Параметры: el — угол сверху, dist — расстояние до точки взгляда, lz — точка взгляда, fov — угол обзора. */
   let W6M = /^wide/.test(CAM3); C.W6M = W6M;
   // отладка/картинки «один и тот же момент разными камерами»: __m3.C.setCam3('wide1') — сменить основную камеру без перезагрузки
-  C.setCam3 = v => { CAM3 = v; C.CAM3 = v; W6M = /^wide/.test(v); C.W6M = W6M; Z6M.s = 0; Z6M.bs = 0; };
+  const setCam3 = v => { CAM3 = v; C.CAM3 = v; W6M = /^wide/.test(v); C.W6M = W6M; Z6M.s = 0; Z6M.bs = 0; };
+  /* этап 3 (02.12.2026, замечание владельца «камеры не работают в 3D»): кнопка 🎥 окна матча переключает и 3D-камеру. Раньше
+     общий план 3D всегда был «Умной» камерой, а кнопка меняла только подпись. Режимы кнопки (camMode страницы) → камера 3D:
+     «Режиссёр» — «Умная» (wide3: поле и трибуны, подъезд к воротам, крупно — события); «Всё поле» — full (всё поле сверху с торца;
+     на события — высокий план, как и раньше); «За мячом» — close (камера с трибуны идёт за мячом, приближение — от режиссёра 2D); «Телекамера» — tv (широкая
+     боковая с трибуны). Камера из адреса (?cam3=) или заданная вручную (__m3.C.setCam3) главнее кнопки. */
+  const CAM_BTN = {auto: 'wide3', wide: 'full', follow: 'close', tv: 'tv'};
+  let camFixed = CAM3 === Q.get('cam3');
+  C.setCam3 = v => { camFixed = true; setCam3(v); };
+  function camBtnTick() {
+    if (camFixed || typeof camMode === 'undefined') return;
+    const v = CAM_BTN[camMode] || 'wide3';
+    if (v !== CAM3) setCam3(v);
+  }
   const P6M = {wide1: {az: Math.PI / 2, el: .738, dist: 44.6, lx: 0, lz: -6, fov: 54},     // камера ~(0, 30, 27): над первыми рядами за воротами
     wide2: {az: 1.0, el: .74, dist: 45, lx: -1, lz: -3, fov: 57},                       // камера ~(17, 31, 25): над углом чаши (проём крыши)
     wide3: {az: Math.PI / 2, el: .738, dist: 44.6, lx: 0, lz: -6, fov: 54},
@@ -528,6 +541,7 @@ async function start(C, ST, A, EXM) {
     const gl = !(DR.mod && h > .3); if (DR.glOn !== gl) { DR.glOn = gl; for (const sp of stad.glows) sp.visible = gl; }
   }
   function camAim(now, dt) {
+    camBtnTick();
     const bx = X3(ball.x), bz = Z3(ball.y), cx = X3(cam.x), cz = Z3(cam.y);
     let z = clamp(cam.z || 1, .6, 4);
     const dH = DR.h; if (D6P) z = Math.max(z, 1);                 // шаг 6п: дрон — отдельной добавкой ниже; основа — обычная камера матча
