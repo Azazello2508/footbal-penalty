@@ -188,7 +188,7 @@ export function drawKit(cv, x, o = {}) {
       textAt(g, P, 0.25, 0.47, String(o.number), 0.075, M_TORSO, W, nfill, nstroke, {maxw: 0.11});
     }
     if (o.crest) {
-      const [cx, cy] = P(0.32, 0.17), w = 0.085 * M_TORSO[0] * W, h = 0.085 * 1.2 * M_TORSO[1] * W;
+      const [cx, cy] = P(0.32, 0.18), w = 0.11 * M_TORSO[0] * W, h = 0.11 * 1.2 * M_TORSO[1] * W;      // эмблема 11 см (до 02.12.2026 — 8,5: на общих планах терялась)
       g.drawImage(o.crest, cx - w / 2, cy - h / 2, w, h);
     }
   });
