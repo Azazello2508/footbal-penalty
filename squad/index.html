@@ -284,8 +284,8 @@ tr[data-pedit]{cursor:pointer}
 .formrow{display:flex;gap:6px}.formrow .fr{flex:1;text-align:center;border-radius:10px;padding:6px 0;font-weight:800;background:var(--card2)}
 .formrow .fr small{display:block;font-weight:400;font-size:11px;color:var(--muted)}
 .fr.res-В{background:var(--wonbg)}.fr.res-П{background:var(--lostbg)}.fr.res-Н{background:var(--drawbg)}
-.tbar{display:grid;grid-template-columns:110px 1fr 40px;gap:8px;align-items:center;font-size:13px;margin:4px 0}.tbar b{text-align:right}
-.tbar .barw{height:8px;border-radius:4px;background:var(--card2);overflow:hidden}.tbar .bar{height:100%;background:var(--accent)}
+.sctac{display:grid;grid-template-columns:110px 1fr 40px;gap:8px;align-items:center;font-size:13px;margin:4px 0}.sctac b{text-align:right}   /* строка тактики в разведке; раньше звалась .tbar и её перекрывал стиль полоски свежести ниже (7 px, обрезка) — текст не читался */
+.sctac .barw{height:8px;border-radius:4px;background:var(--card2);overflow:hidden}.sctac .bar{height:100%;background:var(--accent)}
 .wnew{border:1px solid var(--accent);background:linear-gradient(135deg,var(--acc-soft),var(--card))}
 /* первые шаги, разрешение писать в чат, подсказки «один раз» (app/onboarding.py) */
 .obs{border:1px solid #22c55e;background:linear-gradient(135deg,rgba(34,197,94,.12),var(--card))}
@@ -2150,7 +2150,7 @@ function panelScout(m, P) {
     s.form.map(f => `<span class="fr res-${f.res}" title="${esc(f.vs)}">${f.res}<small>${esc(f.score)}</small></span>`).join('') + `</div>` +
     `<div class="note" style="margin-top:6px">последние матчи, свежий — справа</div>` : `<div class="note">Соперник ещё не играл.</div>`) + `</div>`;
   h += `<div class="label">Как он играет</div><div class="card">` + (s.tactics.length ? s.tactics.map(t =>
-    `<div class="tbar"><span>${esc(t.title)}</span><div class="barw"><div class="bar" style="width:${t.pct}%"></div></div><b>${t.pct}%</b></div>`).join('') +
+    `<div class="sctac"><span>${esc(t.title)}</span><div class="barw"><div class="bar" style="width:${t.pct}%"></div></div><b>${t.pct}%</b></div>`).join('') +
     `<div class="note" style="margin-top:6px">доля игрового времени за ${s.known} матч(а)</div>` : '') +
     `<div class="banner" style="margin-top:6px">🧠 ${esc(s.hint)}</div>` + (s.chem ? `<div class="note" style="margin-top:6px">${esc(s.chem)}</div>` : '') + `</div>`;
   if (s.danger.length) h += `<div class="label">Опасные игроки</div><div class="card">` + s.danger.map(p =>
