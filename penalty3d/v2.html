@@ -317,7 +317,7 @@ function fkSetup(info) {
     FK_INFO.wallPid = Array.isArray(info.wall_pid) ? info.wall_pid.slice(0, 4) : [];
     FK_INFO.wallLast = Array.isArray(info.wall_last) ? info.wall_last.slice(0, 4) : [];
     FK_INFO.liePid = info.lie_pid || null; FK_INFO.lieLast = info.lie_last || null;
-    FK_INFO.kit2 = info.kit2 && typeof info.kit2 === 'object' ? info.kit2 : null;
+    FK_INFO.kit2 = info.kit2 && typeof info.kit2 === 'object' && /^#[0-9a-f]{6}$/i.test(info.kit2.s || '') ? info.kit2 : null;
     if (info.ref_pid) FK_INFO.refPid = info.ref_pid;
     FK_INFO.dist = typeof info.dist === 'number' ? clamp(info.dist, 16.5, STAD5E ? 17.5 : 30) : 0;   // шаг 5е: на стадионе матча мяч — на чужой половине
   }
@@ -1272,8 +1272,21 @@ async function loadHumans() {
 const CRESTS = new Map();
 const crestKey = c => c ? JSON.stringify(c) : '';
 function crestImg(c) { const v = CRESTS.get(crestKey(c)); return v && !(v instanceof Promise) ? v : null; }
-function crestsReady() {
-  return Promise.all([P.kicker.crest, P.keeper.crest].filter(Boolean).map(c => {
+/* v2 (игра, этап 3): рисунок эмблемы — функция crestSvg игры; она лежит в файле данных 3D-матча (webapp/3d/kit3d_game.js, там же её
+   берёт m3d.js). Файл запрашивается, только когда сервер прислал эмблему; не загрузился — форма без эмблемы, сцена идёт (повторно в этом окне не запрашивается). */
+let crestFn = null;
+function crestSvgReady() {
+  if (window.crestSvg) return Promise.resolve();
+  return crestFn || (crestFn = window.fetch(new URL('../3d/kit3d_game.js', location.href)).then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.text(); })
+    .then(src => { window.crestSvg = new Function(src + String.fromCharCode(10) + ';return crestSvg;')(); })
+    .catch(e => { console.warn('[v2] рисунок эмблем не загрузился — форма без эмблемы:', e && e.message); }));
+}
+async function crestsReady() {
+  const list = [P.kicker.crest, P.keeper.crest].filter(Boolean);
+  if (!list.length) return [];
+  await crestSvgReady();
+  if (!window.crestSvg) return [];
+  return Promise.all(list.map(c => {
     const k = crestKey(c); if (CRESTS.has(k)) return CRESTS.get(k);
     const pr = K3.crestImage(c).then(img => { CRESTS.set(k, img); return img; }, () => { CRESTS.set(k, null); return null; });
     CRESTS.set(k, pr); return pr;
@@ -2402,7 +2415,7 @@ function kit2of2() {                                          // форма ст
 function last2(name) { const w = String(name || '').trim().split(/\s+/); return w[w.length - 1] || null; }
 function more2() {                                            // сообщение матча: докачать модели этого состава и пересобрать его (не во время удара)
   GOT2 = true;
-  humansReady.then(() => HUMAN && ensureModels(castIds())).then(() => { if (phase !== 'play') { castSig = ''; layout(); hudCards(); } })
+  humansReady.then(() => HUMAN && Promise.all([ensureModels(castIds()), crestsReady()])).then(() => { if (phase !== 'play') { castSig = ''; layout(); hudCards(); } })
     .catch(e => console.warn('[v2] модели состава не загрузились — остаются фигуры:', e && e.message));
 }
 /* шаг 5г: бьющий и вратарь крупно в кадре — модель профиля (лицо 2048, 16–20 тыс. треуг., ~2,2 МБ) и холст формы 2048; ?hq=0 — как было */
@@ -4131,7 +4144,11 @@ function onLive(m) {
   else if (m.type === 'bot_left' && phase !== 'play' && phase !== 'done') setUi('Матч прервал связь — выберите кнопкой в чате.', closeBtn());
 }
 function applyState(m, at0) {
-  Object.assign(P.kicker, {build: null}, m.kicker || {}); Object.assign(P.keeper, {build: null}, m.keeper || {});   // телосложение — только этого удара (нет — по номеру)
+  Object.assign(P.kicker, {build: null, kit: null, crest: null}, m.kicker || {}); Object.assign(P.keeper, {build: null, kit: null, crest: null}, m.keeper || {});   // телосложение, узор формы и эмблема — только этого удара (нет — по номеру и двум цветам)
+  for (const p of [P.kicker, P.keeper]) {                     // этап 3: узор и эмблема от сервера — только в ожидаемом виде, иначе как без них
+    if (!(p.kit && typeof p.kit === 'object' && /^#[0-9a-f]{6}$/i.test(p.kit.s || ''))) p.kit = null;
+    if (!(p.crest && typeof p.crest === 'object')) p.crest = null;
+  }
   MODE = m.kind === 'fk' ? 'fk' : 'pen'; fkSetup(isFk() ? m : null); layout();
   if (m.weather !== undefined) setWeather(m.weather);
   P.stad5e = m.stad && typeof m.stad === 'object' ? m.stad : null;   // шаг 5е: от матча — оба клуба, кто бьёт, какие ворота, счёт
@@ -4194,7 +4211,7 @@ function play(result) {
   setUi(result.note || '');                                    // кто-то не успел — «⏱ Время вышло…» под сценой и в карточке
 }
 let dbgReal = null, dbgCam = null, dbgMove = null, dbgRp = null;                                          // для проверки: остановить сцену на нужной секунде (?3d — скриншоты)
-window.__p3debug = {get rohr5d() { return {on: ROHR5D, applyMove, moveTrack, kickContact, kickRoot, rohrPen: rohrPen5d, clips: MOVES ? Object.keys(MOVES.clips).filter(n => /^rohr_/.test(n)) : [], cheer: MOVES && MOVES.roles ? MOVES.roles.kick_cheer : null}; }, get pr5g() { return {prNow, pr: renderer.getPixelRatio(), dpr: devicePixelRatio, hq: HQ, aa: AA_Q}; }, show5v: () => demoShow(panelRead()), get L5v() { return L; }, get A5v() { return anim; }, get K5v() { return kicker; }, get G5v() { return keeper; }, get W5v() { return wall; }, real5v: s => { const T = anim.plan.tl; for (let i = 0; i < T.length - 1; i++) if (s <= T[i + 1][0] && T[i + 1][0] > T[i][0]) return T[i][1] + (s - T[i][0]) / (T[i + 1][0] - T[i][0]) * (T[i + 1][1] - T[i][1]); const [s1, r1] = T[T.length - 1]; return r1 + (s - s1); }, get perf() { return {LOADP, models: [...GLB_READY.keys()], human: !!HUMAN}; }, demo: o => demoShow(o), get L() { return L; }, ballPos: () => ball.position.clone(),
+window.__p3debug = {get kit3() { return {kick: P.kicker.kit || null, keep: P.keeper.kit || null, kit2: FK_INFO.kit2, crest: [!!crestImg(P.kicker.crest), !!crestImg(P.keeper.crest)], fn: typeof window.crestSvg}; }, get rohr5d() { return {on: ROHR5D, applyMove, moveTrack, kickContact, kickRoot, rohrPen: rohrPen5d, clips: MOVES ? Object.keys(MOVES.clips).filter(n => /^rohr_/.test(n)) : [], cheer: MOVES && MOVES.roles ? MOVES.roles.kick_cheer : null}; }, get pr5g() { return {prNow, pr: renderer.getPixelRatio(), dpr: devicePixelRatio, hq: HQ, aa: AA_Q}; }, show5v: () => demoShow(panelRead()), get L5v() { return L; }, get A5v() { return anim; }, get K5v() { return kicker; }, get G5v() { return keeper; }, get W5v() { return wall; }, real5v: s => { const T = anim.plan.tl; for (let i = 0; i < T.length - 1; i++) if (s <= T[i + 1][0] && T[i + 1][0] > T[i][0]) return T[i][1] + (s - T[i][0]) / (T[i + 1][0] - T[i][0]) * (T[i + 1][1] - T[i][1]); const [s1, r1] = T[T.length - 1]; return r1 + (s - s1); }, get perf() { return {LOADP, models: [...GLB_READY.keys()], human: !!HUMAN}; }, demo: o => demoShow(o), get L() { return L; }, ballPos: () => ball.position.clone(),
   toe: () => kicker.human ? kicker.human.bones.ball_r.getWorldPosition(V(0, 0, 0)) : null, play: r => play(r), freeze: s => { dbgReal = s; }, camAt: c => { dbgCam = c; }, move: o => { dbgMove = o; }, get moves() { return MOVES; }, track: (who, n, mir) => moveTrack(who === 'kicker' ? kicker : keeper, n, mir), get kicker() { return kicker; }, setKicker: o => { Object.assign(P.kicker, o); castSig = ''; layout(); }, setKeeper: o => { Object.assign(P.keeper, o); castSig = ''; layout(); }, setFk: o => { fkSetup(o); }, get wall() { return wall; }, buildOf: (b, n, g) => buildOf(b, n, g), get anim() { return anim; }, start: r => start(r), get scene() { return scene; }, get keeper() { return keeper; }, THREE, selfTest: () => selfTest(), get weather() { return WX; }, get bloom() { return bloomOn; }, get cam() { return [camera.position, ball.position, kicker.root.position]; }, replay: s => { dbgRp = s; }, startReplay: () => startReplay(), endReplay: () => endReplay(), setSo: v => { SO = v; }, setMinute: v => { MINUTE = v; }, get ref() { return ref; }, get lier() { return lier; }, intro: s => { dbgIntro = s; }, mark5: () => mk.length > 4 ? mk[4].s.position : null, headPos: who => headPos(who === 'kicker' ? kicker : keeper), project: p => screenOf(V(...p)), setTier: t => setTier(t), get tier() { return tier; }, get renderer() { return renderer; },
   get feet() { return anim && anim.plan.feet; }, set phEnd(v) { if (typeof PH_END !== "undefined") PH_END = v; }, set vDown(v) { if (typeof V_DOWN !== "undefined") V_DOWN = v; }, get run() { return anim && anim.plan.run; }};
 /* ---------------- самопроверка (?selftest=1): касание по каждой цели → тот ли выбор → туда ли летит мяч и прыгает вратарь на экране ----------------
