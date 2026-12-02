@@ -518,10 +518,18 @@ export async function build(C) {
       pos.push(p.x, Y0, p.z, p.x, Y1, p.z); uv.push(u, 0, u, 1);
       if (j < N) idx.push(j * 2, j * 2 + 1, j * 2 + 3, j * 2, j * 2 + 3, j * 2 + 2);
     }
+    // вторая лента (02.12.2026) — на стенке под первым рядом нижнего яруса: верхняя в обычную камеру «Режиссёр» почти не попадает
+    // (она над кадром), а эта стенка видна поверх рекламных щитов у дальних ворот и по бокам. Тот же рисунок, тот же меш.
+    { const d2 = TIERS[0].d0 - .04, L2 = ringLen(d2), REP2 = Math.max(2, Math.round(L2 / 34)), b0 = pos.length / 3;
+      for (let j = 0; j <= N; j++) {
+        const p = ring(d2, j / N), u = j / N * REP2 + .37;
+        pos.push(p.x, .3, p.z, p.x, .98, p.z); uv.push(u, 0, u, 1);
+        if (j < N && !isTunnel(p) && !isTunnel(ring(d2, (j + 1) / N))) idx.push(b0 + j * 2, b0 + j * 2 + 1, b0 + j * 2 + 3, b0 + j * 2, b0 + j * 2 + 3, b0 + j * 2 + 2);
+      } }
     const geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2)); geo.setIndex(idx);
     ribMesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({map: tex, toneMapped: false, side: THREE.DoubleSide})); ribMesh.material.color.setScalar(light === 'day' ? .8 : .95); bannerGrp.add(ribMesh);
   }
-  out.banners3 = () => ({low: lowMesh ? lowMesh.geometry.index.count / 36 : 0, ribbon: !!ribMesh, key: bannerKey});   // для проверки
+  out.banners3 = () => ({low: lowMesh ? lowMesh.geometry.index.count / 36 : 0, ribbon: !!ribMesh, rings: ribMesh ? Math.round(ribMesh.geometry.attributes.position.count / 482) : 0, key: bannerKey});   // для проверки
   // тифо: полотно на нижнем ярусе за воротами хозяев (перекраска фото в цвет клуба — как сцена пенальти — не перенесена: только цветная растяжка)
   const flagU = {uTime: {value: 0}};
   function flagMat(c1, c2) {
