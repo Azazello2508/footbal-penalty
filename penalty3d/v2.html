@@ -1211,8 +1211,12 @@ function loadModel(id) {                                      // скачать 
     let buf;
     if (rd && total) {
       LOADP.total += total; loadText();
-      const out = new Uint8Array(total); let got = 0;
-      for (;;) { const {done, value} = await rd.read(); if (done) break; out.set(value, got); got += value.length; LOADP.got += value.length; loadText(); }
+      // размер из заголовка — только для полосы загрузки: GitHub Pages отдаёт модели сжатыми (gzip), и content-length там меньше самого
+      // файла. Буфер «по заголовку» переполнялся («offset is out of bounds»), и сцена у всех уходила на прежнюю (03.12) — копим куски.
+      const parts = []; let got = 0;
+      for (;;) { const {done, value} = await rd.read(); if (done) break; parts.push(value); got += value.length; LOADP.got += value.length; loadText(); }
+      const out = new Uint8Array(got); let at = 0; for (const c of parts) { out.set(c, at); at += c.length; }
+      LOADP.total += got - total; loadText();
       buf = out.buffer;
     } else { buf = await r.arrayBuffer(); LOADP.total += buf.byteLength; LOADP.got += buf.byteLength; }
     LOADP.files++;
