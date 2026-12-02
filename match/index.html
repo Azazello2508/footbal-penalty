@@ -3337,29 +3337,51 @@ function updatePlay(now) {
       }
     }
   }
+  shapeBallTick(dt);
   // игроки: разгон и торможение к своей цели, не налезают друг на друга
   const list = Object.values(players), tg = new Map();
   for (const p of list) tg.set(p, p.enter ? {...targetOf(p, now), sp: 'run'} : targetOf(p, now));   // на замену — выбегает бегом
   spaceOut(list, tg);
   for (const p of list) {
     const T0 = tg.get(p), sharp = T0.sp === 'sprint' || !!focus[key(p.t, p.s)] || !!crowd || !!T0.bw;   // bw — в драке: сразу к своей точке
-    if (p.gx === undefined || dd({x: p.gx, y: p.gy}, T0) > 260) { p.gx = T0.x; p.gy = T0.y; p.tv = 0; }
+    if (p.gx === undefined || dd({x: p.gx, y: p.gy}, T0) > 260) { p.gx = T0.x; p.gy = T0.y; p.tv = p.gvx = p.gvy = p.gsx = p.gsy = 0; }
     const kt = 1 - Math.exp(-dt * (sharp ? 9 : 2.6));          // к эпизоду — сразу, в «фоне» — плавно
     const gx0 = p.gx, gy0 = p.gy;
-    p.gx += (T0.x - p.gx) * kt; p.gy += (T0.y - p.gy) * kt;
+    if (sharp || !(dt > 0) || !calmShape(p)) { p.gx += (T0.x - p.gx) * kt; p.gy += (T0.y - p.gy) * kt; if (dt > 0) { p.gsx = (p.gx - gx0) / dt; p.gsy = (p.gy - gy0) / dt; } }
+    else {   // без беготни (02.12): в «фоне» цель едет «пружиной» — её ход меняется плавно, и место, которое дёрнулось туда-обратно, не разворачивает игрока на месте
+      const ax = GOAL_W * GOAL_W * (T0.x - p.gx) - 2 * GOAL_W * (p.gsx || 0), ay = GOAL_W * GOAL_W * (T0.y - p.gy) - 2 * GOAL_W * (p.gsy || 0);
+      p.gsx = (p.gsx || 0) + ax * dt; p.gsy = (p.gsy || 0) + ay * dt; p.gx += p.gsx * dt; p.gy += p.gsy * dt;
+    }
     // цель убегает (соперник с мячом, летящий мяч) — погоня: держать её скорость и сверх того сокращать разрыв,
     // а не тормозить «у цели», как к неподвижной точке (иначе защитник никогда не догонит того, кто с мячом)
     if (dt > 0) p.tv = lerp(p.tv || 0, Math.min(230, Math.hypot(p.gx - gx0, p.gy - gy0) / dt), .25);
+    if (dt > 0) { const f = Math.min(1, 230 / Math.max(1e-6, Math.hypot(p.gx - gx0, p.gy - gy0) / dt));   // и куда она бежит
+      p.gvx = lerp(p.gvx || 0, (p.gx - gx0) / dt * f, .25); p.gvy = lerp(p.gvy || 0, (p.gy - gy0) / dt * f, .25); }
     const T = {x: p.gx, y: p.gy, sp: T0.sp};
-    const dx = T.x - p.x, dy = T.y - p.y, d = Math.hypot(dx, dy);
+    let dx = T.x - p.x, dy = T.y - p.y, d = Math.hypot(dx, dy);
     const legs = (.86 + clamp(p.sp || 20, 5, 40) / 40 * .28) * (.78 + .22 * clamp(p.pw === undefined ? 100 : p.pw, 0, 100) / 100);
     let gait = T.sp || 'jog';                                     // до места близко — идёт шагом или трусцой, а не бежит
     if (!sharp) { if (d < 18) gait = 'walk'; else if (d < 70 && gait === 'run') gait = 'jog'; }
     // сцена отстаёт от бота и эпизоды идут быстрее — игроки тоже: иначе не успеют к мячу и его придётся «довозить»
     const vmax = SPD[gait] * legs * (S && S.teams[p.t].rush && gait !== 'walk' ? 1.08 : 1) * Math.sqrt(speed());
-    const want = d < 3 && p.tv < 20 ? 0 : Math.min(vmax, (sharp ? p.tv : 0) + Math.max(0, d - 3) * 2.2);   // у цели — стоит, а не топчется
+    let want = d < 3 && p.tv < 20 ? 0 : Math.min(vmax, (sharp ? p.tv : 0) + Math.max(0, d - 3) * 2.2);   // у цели — стоит, а не топчется
+    // без беготни (02.12): за бегущей целью — её ходом и сверх того к ней, а не «прямо на точку»: догнал — бежит рядом,
+    // а не мечется вокруг (точка то впереди, то позади, а скорость прежняя — каждый раз разворот)
+    if (sharp && want > 0 && p.tv >= 20) {
+      const k2 = d ? Math.max(0, d - 3) * 2.2 / d : 0, vx = (p.gvx || 0) + dx * k2, vy = (p.gvy || 0) + dy * k2, vl = Math.hypot(vx, vy);
+      if (vl > 1) { want = Math.min(vmax, vl); dx = vx; dy = vy; d = vl; }
+    }
+    // без беготни (02.12): в «фоне» место сдвинулось чуть-чуть — стоящий не срывается с места, а бегущий, если оно
+    // оказалось за спиной, останавливается, а не разворачивается дугой ради пары метров (мелкие качели цели гаснут)
+    const k0 = key(p.t, p.s);
+    let soft = false;                                             // останавливается плавно, а не «в стену»
+    const calmRun = !sharp && !step && holder !== k0 && ball.recv !== k0 && !p.enter;   // эпизод от бота — как раньше
+    if (calmRun && want > 0 && d < CALM_DEAD) {
+      const c0 = Math.hypot(p.ux || 0, p.uy || 0);
+      if (c0 < 10 ? d < CALM_STAND : ((p.ux || 0) * dx + (p.uy || 0) * dy) < -.2 * c0 * d) { want = 0; soft = true; }
+    }
     // бег как у человека: поворот дугой с ограниченной скоростью поворота, разгон и торможение — постепенно
-    const cur = Math.hypot(p.ux || 0, p.uy || 0), acc = ACC * dt * (T.sp === 'sprint' ? 1.3 : 1) * Math.sqrt(speed());
+    const cur = Math.hypot(p.ux || 0, p.uy || 0), acc = ACC * dt * (T.sp === 'sprint' ? 1.3 : 1) * Math.sqrt(speed()) * (calmRun ? CALM_ACC : 1);
     if (cur < 10 || !d) {                                         // с места — сразу в нужную сторону
       let ax = (d ? dx / d * want : 0) - (p.ux || 0), ay = (d ? dy / d * want : 0) - (p.uy || 0);
       const al = Math.hypot(ax, ay); if (al > acc) { ax *= acc / al; ay *= acc / al; }
@@ -3370,7 +3392,7 @@ function updatePlay(now) {
       const omega = (T.sp === 'sprint' ? 4.6 : 3) * (1 + 30 / cur) * dt;        // медленнее бежит — круче поворачивает
       const a = a0 + clamp(da, -omega, omega);
       const target = Math.abs(da) > 1.9 ? Math.min(want, cur * .5) : want * (1 - .35 * Math.min(1, Math.abs(da)));   // разворот — сначала тормозит
-      const sp = cur + clamp(target - cur, -acc * 1.4, acc);
+      const sp = cur + clamp(target - cur, -acc * (soft ? CALM_BRAKE : 1.4), acc);
       p.ux = Math.cos(a) * sp; p.uy = Math.sin(a) * sp;
     }
   }
@@ -3799,6 +3821,19 @@ function possShape(now) {
   if (possCalm.v !== poss && (step || now - possCalm.at > POSS_CALM || now < possCalm.at)) possCalm.v = poss;
   return possCalm.v;
 }
+/* без беготни (02.12): строй (линии без своей задачи у мяча) едет не за самим мячом, а за «мячом строя» — он догоняет
+   настоящий плавно (~0,7 с). Пас туда-обратно раньше гонял всю команду следом за мячом вперёд-назад и вбок-обратно;
+   теперь линии смещаются, когда мяч правда ушёл в другую зону. У мяча (прессинг, приём, открывание, вратарь) — по мячу. */
+const SHAPE_TAU = .7, SHAPE_LEASH = 70, shapeBall = {x: 0, y: 0, on: false};
+// GOAL_W — «пружина» цели в «фоне»; CALM_* — мёртвая зона (место сдвинулось меньше чем на ~5 м назад / ~3 м от стоящего — не бежать),
+// плавная остановка и более мягкий разгон у игроков без срочной задачи (единицы поля: 548 = 25 м)
+const GOAL_W = 4, CALM_DEAD = 110, CALM_STAND = 66, CALM_BRAKE = .5, CALM_ACC = .5;
+function calmShape(p) { return !p.gk && p.role !== 'att' && !p.fr; }   // нападающие и игроки с ролью — по мячу: им к нему ближе, и атака не теряет глубину
+function shapeBallTick(dt) {
+  if (!shapeBall.on || !S || S.phase !== 'play' || stopped || restart || dd(shapeBall, ball) > 600) { shapeBall.x = ball.x; shapeBall.y = ball.y; shapeBall.on = true; return; }
+  const L = dd(shapeBall, ball), f = L > SHAPE_LEASH ? 1 - SHAPE_LEASH / L : 0;   // мяч гуляет рядом (пас туда-обратно, ведение) — строй стоит
+  const k = (1 - Math.exp(-dt / SHAPE_TAU)) * f; shapeBall.x += (ball.x - shapeBall.x) * k; shapeBall.y += (ball.y - shapeBall.y) * k;
+}
 function target0(p, now) {
   const k = key(p.t, p.s), f = focus[k];
   if (ballFetch && ballFetch.k === k) {                                 // бежит за ничейным мячом (за улетевшим — туда, где он опустится)
@@ -3838,7 +3873,7 @@ function target0(p, now) {
   }
   if (ball.recv === k) return {x: ball.tx, y: ball.ty, sp: 'sprint'};
   const hp = holderP();
-  const bd = depthOf(p.t, ball.y), bx = xfOf(ball.x);
+  const sb = !calmShape(p) || !shapeBall.on ? ball : shapeBall, bd = depthOf(p.t, sb.y), bx = xfOf(sb.x);   // строй — по «мячу строя», вратарь, нападающие и роли — по мячу
   if (p.gk) {                                                   // вратарь: на линии, смещается за мячом, выходит при опасности
     if (hp === p && rhPhase(p.t) === 'breath') { const pt = at(p.t, .13, p.x < W / 2 ? .4 : .6); return {x: pt.x, y: pt.y, sp: 'walk'}; }   // тянет время: с мячом в руках к краю штрафной
     return gkSpot(p, hp, bd);
