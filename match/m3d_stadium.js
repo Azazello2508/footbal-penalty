@@ -276,7 +276,7 @@ export async function build(C) {
     scene.add(new THREE.Mesh(merge(parts), vcMat)); }
 
   /* ---------------- рекламные щиты по периметру (тексты и цвета — как в 2D), бегущая строка ---------------- */
-  const ADS = [['ЛИГА ДРУЗЕЙ', '#1d4ed8'], ['ФУТБОЛ 5×5', '#b91c1c'], ['ФАН-ЗОНА', '#047857'], ['ТАКТИКА', '#7c3aed'], ['ГОЛ!', '#c2410c']];
+  const ADS = [['ЛИГА ДРУЗЕЙ', '#1d4ed8'], ['ФУТБОЛ 7×7', '#b91c1c'], ['ФАН-ЗОНА', '#047857'], ['ТАКТИКА', '#7c3aed'], ['ГОЛ!', '#c2410c']];
   const adTex = canvasTex(2048, 64, (g, W, H) => { const seg = W / 5;
     for (let i = 0; i < 5; i++) { const [txt, col] = ADS[i]; g.fillStyle = col; g.fillRect(i * seg, 0, seg, H); g.fillStyle = '#fff'; g.font = '900 38px "Trebuchet MS",sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(txt, i * seg + seg / 2, H / 2 + 2); g.fillStyle = 'rgba(0,0,0,.35)'; g.fillRect(i * seg, 0, 3, H); } }, [1, 1]);
   adTex.wrapS = THREE.RepeatWrapping;
@@ -436,6 +436,7 @@ export async function build(C) {
   function buildBanners() {
     const k = S.teams.map(t => t.name + t.shirt + t.shorts).join() + !!crestImgs[0];
     if (k === bannerKey) return; bannerKey = k;
+    drop(lowMesh); drop(ribMesh); lowMesh = ribMesh = null;
     while (bannerGrp.children.length) bannerGrp.remove(bannerGrp.children[0]);
     const list = typeof BANNERS !== 'undefined' ? BANNERS : [];
     for (const b of list) {
@@ -455,7 +456,72 @@ export async function build(C) {
       const p = ring(TIERS[1].d0 - .03, best), m = new THREE.Mesh(new THREE.PlaneGeometry(9, 1.15), new THREE.MeshBasicMaterial({map: t, color: 0xd8dce4, side: THREE.DoubleSide}));
       m.position.set(p.x, TIERS[1].y0 - 1.25, p.z); m.lookAt(p.x - p.nx, TIERS[1].y0 - 1.25, p.z - p.nz); bannerGrp.add(m);
     }
+    buildLowBanners(); buildRibbon();
   }
+  /* этап 3 (02.12.2026, слова владельца: «там, где трибуны, должны быть надписи и баннеры», «между ярусами на тонкой ленте тоже
+     должны быть надписи»). Только картинка, каждый кадр ничего не считает; обе вещи — по одному вызову отрисовки.
+     1) Растяжки болельщиков на ограждении первого ряда нижнего яруса (их видит обычная камера матча; баннеры выше — на фасаде
+        верхнего яруса — в неё почти не попадают): название клуба, кричалки, полосы с эмблемой; в гостевом секторе — гости.
+     2) Лента между ярусами — по верху задней стены нижнего яруса (фасад верхнего яруса с поля закрыт этой стеной), вокруг всего
+        стадиона: названия клубов и надписи щитов. */
+  const frac2c = s => { const p = ring(TIERS[0].d0, s); return frac2(p.x, p.z); };
+  const awayAt = s => { const f = frac2c(s); return typeof AWAY_SECTOR !== 'undefined' && f > AWAY_SECTOR[0] && f < AWAY_SECTOR[1]; };
+  const LOW = [[.955, 'name'], [.045, 'cheer'], [.2, 'slogan0'], [.3, 'name'], [.455, 'slogan1'], [.545, 'crest'], [.665, 'cheer'], [.84, 'name'], [.9, 'slogan2']];   // s — доля обхода кольца (0 — середина дальней торцевой), вид
+  const SLOGANS = ['ТОЛЬКО ПОБЕДА', 'МЫ С ТОБОЙ ВСЕГДА', 'ОДИН КЛУБ — ОДНА СЕМЬЯ'];
+  let lowMesh = null, ribMesh = null;
+  const drop = m => { if (!m) return; bannerGrp.remove(m); m.geometry.dispose(); m.material.map.dispose(); m.material.dispose(); };
+  function bannerPaint(g, x, y, W, H, tm, crest, kind) {
+    const c1 = tm.shirt, c2 = Math.abs(lumH(tm.shorts) - lumH(c1)) > .2 ? tm.shorts : lumH(c1) > .5 ? '#111827' : '#f8fafc', nm = String(tm.name || '').toUpperCase();
+    const text = kind === 'name' ? nm : kind === 'cheer' ? 'ВПЕРЁД, ' + nm + '!' : kind === 'crest' ? nm : SLOGANS[+kind.slice(6)] || nm;
+    g.save(); g.beginPath(); g.rect(x, y, W, H); g.clip(); g.translate(x, y);
+    g.fillStyle = c1; g.fillRect(0, 0, W, H);
+    if (kind === 'crest') for (let i = 0; i < 12; i++) { g.fillStyle = i % 2 ? c2 : c1; g.fillRect(i * W / 12, 0, W / 12, H); }
+    g.fillStyle = c2; g.fillRect(0, 0, W, 9); g.fillRect(0, H - 9, W, 9);
+    if (crest) { g.drawImage(crest, 14, 10, (H - 20) / 1.2, H - 20); g.drawImage(crest, W - 14 - (H - 20) / 1.2, 10, (H - 20) / 1.2, H - 20); }
+    g.font = '900 ' + Math.round(H * .52) + 'px "Trebuchet MS",sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    if (kind === 'crest') { const tw = Math.min(W - 240, g.measureText(text).width + 60); g.fillStyle = c1; g.fillRect(W / 2 - tw / 2, 9, tw, H - 18); }
+    const kx = Math.min(1, (W - 250) / g.measureText(text).width);
+    g.translate(W / 2, H / 2 + 3); g.scale(kx, 1); g.lineWidth = 8; g.strokeStyle = 'rgba(0,0,0,.45)'; g.strokeText(text, 0, 0); g.fillStyle = c2; g.fillText(text, 0, 0);
+    g.restore();
+  }
+  function buildLowBanners() {
+    drop(lowMesh); lowMesh = null;
+    const RH = 128, BW = 8.4, BH = 1.05, Y0 = TIERS[0].y0 + .08, pos = [], uv = [], idx = [];
+    const tex = canvasTex(1024, RH * LOW.length, g => LOW.forEach(([s, kind], i) => { const t = awayAt(s) ? 1 : 0; bannerPaint(g, 0, i * RH, 1024, RH, S.teams[t], crestImgs[t], t ? 'name' : kind); }));
+    LOW.forEach(([s, kind], i) => {
+      const L = ringLen(TIERS[0].d0), N = 6;                       // полотно идёт по кольцу (в углах — по дуге): 6 отрезков
+      if ([0, 1].some(k => isTunnel(ring(TIERS[0].d0, s + (k - .5) * BW / L)))) return;
+      for (let j = 0; j <= N; j++) {
+        const p = ring(TIERS[0].d0 - .09, s + (j / N - .5) * BW / L), u = j / N;
+        pos.push(p.x, Y0, p.z, p.x, Y0 + BH, p.z); uv.push(u, 1 - (i + 1) / LOW.length, u, 1 - i / LOW.length);
+        if (j < N) { const k = pos.length / 3 - 2; idx.push(k, k + 1, k + 3, k, k + 3, k + 2); }
+      }
+    });
+    const geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2)); geo.setIndex(idx);
+    lowMesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({map: tex, color: light === 'day' ? 0xd8dce4 : 0xc2c8d2, side: THREE.DoubleSide})); bannerGrp.add(lowMesh);
+  }
+  function buildRibbon() {
+    drop(ribMesh); ribMesh = null;
+    const T = TIERS[0], d = T.d0 + T.rows * T.depth - .06, Y1 = T.y0 + T.rows * T.rise + 2.55, Y0 = Y1 - .62,   // верх задней стены нижнего яруса: над головами последнего ряда, под верхним ярусом
+    L = ringLen(d), REP = Math.max(2, Math.round(L / 46)), N = 240, pos = [], uv = [], idx = [];
+    const words = [String(S.teams[0].name || '').toUpperCase(), 'ЛИГА ДРУЗЕЙ', 'ФУТБОЛ 7×7', String(S.teams[1].name || '').toUpperCase(), 'ФАН-ЗОНА', 'ТОЛЬКО ПОБЕДА'];
+    const tex = canvasTex(2048, 32, (g, W, H) => {
+      g.fillStyle = '#0a0f1c'; g.fillRect(0, 0, W, H);
+      g.fillStyle = C.K3.mix(S.teams[0].shirt, -.15); g.fillRect(0, 0, W, 3); g.fillRect(0, H - 3, W, 3);
+      g.font = '900 21px "Trebuchet MS",sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+      words.forEach((w, i) => { const seg = W / words.length, kx = Math.min(1, (seg - 44) / g.measureText(w).width);
+        g.save(); g.translate(i * seg + seg / 2, H / 2 + 1); g.scale(kx, 1); g.fillStyle = i % 3 === 0 ? '#fde68a' : '#f1f5f9'; g.fillText(w, 0, 0); g.restore();
+        g.fillStyle = '#facc15'; g.beginPath(); g.arc(i * seg, H / 2, 3, 0, 7); g.fill(); g.beginPath(); g.arc(i * seg + W, H / 2, 3, 0, 7); g.fill(); });
+    }, [1, 1]);
+    for (let j = 0; j <= N; j++) {
+      const p = ring(d, j / N), u = j / N * REP;
+      pos.push(p.x, Y0, p.z, p.x, Y1, p.z); uv.push(u, 0, u, 1);
+      if (j < N) idx.push(j * 2, j * 2 + 1, j * 2 + 3, j * 2, j * 2 + 3, j * 2 + 2);
+    }
+    const geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2)); geo.setIndex(idx);
+    ribMesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({map: tex, toneMapped: false, side: THREE.DoubleSide})); ribMesh.material.color.setScalar(light === 'day' ? .8 : .95); bannerGrp.add(ribMesh);
+  }
+  out.banners3 = () => ({low: lowMesh ? lowMesh.geometry.index.count / 36 : 0, ribbon: !!ribMesh, key: bannerKey});   // для проверки
   // тифо: полотно на нижнем ярусе за воротами хозяев (перекраска фото в цвет клуба — как сцена пенальти — не перенесена: только цветная растяжка)
   const flagU = {uTime: {value: 0}};
   function flagMat(c1, c2) {
