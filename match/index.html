@@ -7675,11 +7675,11 @@ function onMg(m) {
   if (mg && mg.stage === 'wait') mgStart = performance.now() + (mg.start || 0) * 1000;
   setDeciding();
 }
-function onBets(m) { bets = m; setDeciding(); }
+function onBets(m) { const first = !bets; bets = m; if (first && !mg) mgTab = 'dec'; setDeciding(); }   // мини-игр в перерыве нет (02.12.2026): пари — второй вкладкой, первой — решения
 function mgOpen() { return !!((mg && mg.open) || (bets && bets.open)); }
 function mgTabs() {
   const bar = document.createElement('div'); bar.className = 'tabs';
-  for (const [k, t] of [['mg', '🎮 Мини-игра'], ['dec', '⚙️ Решения']]) {
+  for (const [k, t] of mg ? [['mg', '🎮 Мини-игра'], ['dec', '⚙️ Решения']] : [['dec', '⚙️ Решения'], ['mg', '🎲 Пари']]) {
     const b = document.createElement('button'); b.type = 'button'; b.textContent = t; b.className = mgTab === k ? 'on' : '';
     b.onclick = () => { mgTab = k; renderDec(); }; bar.appendChild(b);
   }
