@@ -12,7 +12,8 @@ addEventListener('unhandledrejection', e => window.__errs.push(String(e.reason &
 <!-- Этап 2 внедрения 3D (02.12.2026): новая сцена пенальти и штрафного — люди шага 3, движения Mixamo/Rohr, стадион 3D-матча.
      Собрана из football-bot-3D/пенальти3d/index_v11.html. Открывается у всех: сюда перенаправляет webapp/penalty/index.html
      (выключатель — константа PEN3D_V2 там же; ?v2=0 — прежняя сцена). Не загрузились 3D-игроки / мало кадров / долгая загрузка —
-     уходим на прежнюю 3D-сцену webapp/penalty3d/index.html, а она при своей беде — в 2D. Демо-панели и демо-данных клубов здесь нет. -->
+     уходим сразу в 2D-сцену (слово владельца 03.12: прежние «кукольные» фигуры игрокам не показывать; прежняя 3D-сцена
+     webapp/penalty3d/index.html осталась только за выключателем и ?v2=0). Демо-панели и демо-данных клубов здесь нет. -->
 <style>
 html,body{margin:0;height:100%;background:#050a18;overflow:hidden;touch-action:none;-webkit-user-select:none;user-select:none;
   font-family:"Trebuchet MS","Segoe UI",system-ui,sans-serif}
@@ -198,14 +199,14 @@ body.ls #load{font-size:15px;gap:10px}
   window.go2D = function (why) {
     if (window.__p3gone) return; window.__p3gone = 1;
     try { console.warn('3D → 2D:', why); } catch (e) {}
-    // v2: запасной путь — ПРЕЖНЯЯ 3D-сцена (penalty3d/index.html, v2=0 — 2D-страница не вернёт сюда), а уже она при своей беде уходит
-    // в 2D (?3d=0). Нет WebGL — прежней 3D тоже не на чем рисовать: сразу 2D. Все параметры адреса (embed, room, init…) сохраняются.
-    const q = new URLSearchParams(location.search), nogl = /WebGL/.test(String(why)) && !/потерян/.test(String(why));
-    q.set('v2', '0'); if (nogl) q.set('3d', '0');
+    // v2: запасной путь — сразу 2D-сцена (?3d=0 — 2D-страница не вернёт сюда). Прежнюю 3D-сцену со старыми фигурами игрокам
+    // не показываем (слово владельца 03.12). Все параметры адреса (embed, room, init…) сохраняются.
+    const q = new URLSearchParams(location.search);
+    q.set('3d', '0');
     window.__go2d = String(why);
     if (q.get('stay2d') === '1') return;              // проверка (tools/sim/penalty_3d_check.py): остаться и показать причину
     const s = q.toString(), local = ['localhost', '127.0.0.1'].includes(location.hostname);
-    location.replace(nogl ? (local ? '../penalty/' : '../') + '?' + s : 'index.html?' + s);   // на Pages 2D-сцена — в корне
+    location.replace((local ? '../penalty/' : '../') + '?' + s);   // на Pages 2D-сцена — в корне
   };
   let ok = false;
   try { const c = document.createElement('canvas'); ok = !!(window.WebGLRenderingContext && (c.getContext('webgl2') || c.getContext('webgl'))); } catch (e) {}
