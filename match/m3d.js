@@ -496,7 +496,10 @@ async function start(C, ST, A, EXM) {
   const droneDist = tl => { const tv = Math.tan(FOVD * Math.PI / 360); return clamp(96 / (tv * Math.min(1, DR.asp || camera.aspect)), 150, 360) * lerp(1, .8, tl); };
   function droneTick(now, dt) {
     // форма кадра меняется рывком (закрылась панель решений, поворот экрана) — расстояние дрона подстраивается плавно, без скачка камеры
-    DR.asp = DR.asp && DR.h > 0 ? lerp(DR.asp, camera.aspect, 1 - Math.exp(-dt * 2.5)) : camera.aspect;
+    // 02.12.2026 (владелец: «камера летает то на поле, то на вид сверху»): панель внизу в перерыве меняет высоту (вкладки, вопросы) — кадр
+    // становится то выше, то шире, и дрон подлетал и отлетал на 20–30 м при каждой смене. Теперь в полёте дрон только отлетает (под самый
+    // узкий кадр за этот облёт) и не возвращается ближе; обратно — со следующим перерывом.
+    DR.asp = DR.asp && DR.h > 0 ? Math.min(DR.asp, lerp(DR.asp, camera.aspect, 1 - Math.exp(-dt * 2.5))) : camera.aspect;
     let h = 0, tl = 0, r = 0;
     if (D6P && typeof cam !== 'undefined') {
       if (window.__m6p) { h = window.__m6p.h || 0; tl = window.__m6p.tl || 0; r = window.__m6p.r || 0; }
