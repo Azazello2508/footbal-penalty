@@ -2997,6 +2997,10 @@ function panelAdmin(m, P) {
   if (FC) h += admSec('facts', '🧠 Знаешь ли ты?', `следующий факт ${esc(FC.when)} · ${esc(FC.theme)}`, 0,
     `<div class="card"><div class="note">Каждый день в 12:00 бот выкладывает во «☕ Флудилку» факт о футболе. У каждого дня недели своя тема и 15 проверенных фактов — по кругу.</div>` +
     `<div class="row"><div><b>${esc(FC.theme)} · факт ${FC.no} из ${FC.of}</b><div class="sub">${esc(FC.text)}</div></div></div></div>`, false);
+  const CL = A.classico;    // «⚔️ Эль-Класико и легенды» во «☕ Флудилке» (app/community_classico.py) — только посмотреть
+  if (CL) h += admSec('classico', '⚔️ Эль-Класико и легенды', `следующий факт ${esc(CL.when)} · ${esc(CL.theme)}`, 0,
+    `<div class="card"><div class="note">Каждый день в 19:00 бот выкладывает во «☕ Флудилку» факт: «Барселона» — «Реал», Месси, Роналду или оба сразу — темы по очереди. Всего ${CL.total} проверенных фактов, у каждой темы своя очередь по кругу.</div>` +
+    `<div class="row"><div><b>${esc(CL.theme)} · факт ${CL.no} из ${CL.of}</b><div class="sub">${esc(CL.text)}</div></div></div></div>`, false);
   return h;
 }
 // «🔥 Спорные вопросы» группы сообщества (app/community_disputes.py): очередь грузится по запросу «dispadmin»,
