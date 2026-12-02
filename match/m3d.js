@@ -437,8 +437,8 @@ async function start(C, ST, A, EXM) {
   const setCam3 = v => { CAM3 = v; C.CAM3 = v; W6M = /^wide/.test(v); C.W6M = W6M; Z6M.s = 0; Z6M.bs = 0; };
   /* этап 3 (02.12.2026, замечание владельца «камеры не работают в 3D»): кнопка 🎥 окна матча переключает и 3D-камеру. Раньше
      общий план 3D всегда был «Умной» камерой, а кнопка меняла только подпись. Режимы кнопки (camMode страницы) → камера 3D:
-     «Режиссёр» — «Умная» (wide3: поле и трибуны, подъезд к воротам, крупно — события); «Всё поле» — full (всё поле сверху с торца;
-     на события — высокий план, как и раньше); «За мячом» — close (камера с трибуны идёт за мячом, приближение — от режиссёра 2D); «Телекамера» — tv (широкая
+     «Режиссёр» — «Умная» (wide3: поле и трибуны, подъезд к воротам, крупно — события); «Всё поле» — full (всё поле сверху с торца,
+     без наездов на события); «За мячом» — close (камера с трибуны идёт за мячом, приближение — от режиссёра 2D); «Телекамера» — tv (широкая
      боковая с трибуны). Камера из адреса (?cam3=) или заданная вручную (__m3.C.setCam3) главнее кнопки. */
   const CAM_BTN = {auto: 'wide3', wide: 'full', follow: 'close', tv: 'tv'};
   let camFixed = CAM3 === Q.get('cam3');
@@ -555,7 +555,7 @@ async function start(C, ST, A, EXM) {
     }
     else if (SHOT === 'near') { az = .35; el = .12; dist = 11; look = V(-20 - DX, 3.2, -7 * FS); }
     else if (CUT.until > performance.now() && !eventClose()) { az = CUT.az; el = CUT.el; dist = CUT.dist; look = CUT.look.clone(); }   // шаг 6ж: короткая врезка (офсайд — флажок, файер — трибуна)
-    else if (CAM3 !== 'close' && !(z < .995) && !(replay && replay.view) && !eventClose()) {
+    else if (CAM3 !== 'close' && !(z < .995) && (wide || (!(replay && replay.view) && !eventClose()))) {   // «Всё поле» (02.12.2026): без наездов и ракурсов повтора — как этот режим в 2D
       /* шаг 6ж: общий план по умолчанию — «сам матч», а не кусок поля. full — всё поле с торца сверху; tv — широкая боковая;
          tac — тактическая с торца под ~57°. Близко — только события (eventClose: гол, удар, штрафной, пенальти, празднование) */
       // шаг 6з: при ?field= общий план — та же картинка поля, всё ×FS (расстояние, точка взгляда, пределы): охват поля в кадре тот же
@@ -908,10 +908,12 @@ async function start(C, ST, A, EXM) {
   const GAGS = {last: -1e9, n: {}}; STAT.gags = GAGS.n;
   const GAGF = Q.get('gag') === '1' || Q.get('gag') === '3';   // для проверок: каждое событие и без паузы (3 — только тренер)
   const gagChance = seed => GAGF || Math.floor(seed) % 3 === 0;
+  const GAG4 = Q.get('gag') === '4';                          // проверка: тренер едет на коленях после каждого гола
+  const KS = {run: 800, slide: 3000, hold: 4300, up: 5500, back: 9500, runM: 2.2, slideM: 4.6};
   function gagShow(kind, x, z, y, text, o) {
     o = o || {}; const nowP = performance.now(), busy = eventClose() || !C.wideCam || CUT.until > nowP;
     if (!GAG || DR.h > 0 || (o.needCut && busy)) return false;
-    if (!GAGF && nowP - GAGS.last < 45000) return false;
+    if (!GAGF && !o.force && nowP - GAGS.last < 45000) return false;
     GAGS.last = nowP; GAGS.n[kind] = (GAGS.n[kind] || 0) + 1; STAT.gagN = (STAT.gagN || 0) + 1;
     if (!busy) { Object.assign(CUT, {until: nowP + (o.ms || 2400), az: o.az ?? Math.PI / 2, el: o.el ?? .18, dist: o.dist || 8.5}); CUT.look.set(x, y, z); }
     // 21.11, решение владельца: «не стоит ничего подписывать, прикол — это сцена и всё» — подписи нет (text остаётся только для журнала)
@@ -953,6 +955,26 @@ async function start(C, ST, A, EXM) {
         else { F.v.y = -F.v.y * .42; F.v.x *= .62; F.v.z *= .62; } }
       bottle.position.copy(F.p); bottle.rotation.set(F.spin, Math.atan2(F.v.x, F.v.z), F.v.y === 0 ? Math.PI / 2 : .4);
     } else { bottle.position.copy(F.p); bottle.rotation.z = Math.PI / 2; }
+  }
+  /* 02.12.2026, слова владельца: «чтоб он не молился, молится у нас врач, а поднимал руки вверх». Ноги и корпус — из записи стойки на
+     коленях, руки поднимаются здесь: плечо и предплечье каждой руки доворачиваются в нужную сторону (вверх и в стороны, кулаки
+     слегка трясутся). Только у тренера и только во время сценки — четыре кости в кадр. k — доля (плавное начало). */
+  const _aq = [new THREE.Quaternion(), new THREE.Quaternion(), new THREE.Quaternion()], _ad = [V(0, 0, 0), V(0, 0, 0), V(0, 0, 0)];
+  function aimBone(B, Cb, dir, k) {                               // кость B смотрит на свою дочернюю Cb — довернуть это направление к dir (в мире)
+    B.getWorldPosition(_ad[0]); Cb.getWorldPosition(_ad[1]); _ad[1].sub(_ad[0]).normalize();
+    _aq[0].setFromUnitVectors(_ad[1], dir); B.getWorldQuaternion(_aq[1]); _aq[1].premultiply(_aq[0]);
+    B.parent.getWorldQuaternion(_aq[2]).invert(); _aq[2].multiply(_aq[1]);
+    B.quaternion.slerp(_aq[2], k); B.updateMatrixWorld(true);
+  }
+  function armsUp(f, now, k) {
+    if (!(k > 0)) return;
+    f.root.updateMatrixWorld(true);
+    const sh = Math.sin(now / 95) * .07;                          // кулаки трясутся
+    for (const [nm, sd] of [['Left', 1], ['Right', -1]]) {
+      const A_ = f.bones[nm + 'Arm'], F_ = f.bones[nm + 'ForeArm'], H_ = f.bones[nm + 'Hand']; if (!A_ || !F_ || !H_) return;
+      aimBone(A_, F_, _ad[2].set(sd * .62, .78, .08).normalize().applyQuaternion(f.root.quaternion), k);              // плечо — вверх и в сторону
+      aimBone(F_, H_, _ad[2].set(sd * (.30 + sh), .94, .14 + sh).normalize().applyQuaternion(f.root.quaternion), k);  // предплечье — почти вверх
+    }
   }
   /* ---------------- кадр ---------------- */
   let last = 0, nFig = 0, lastList = [];
@@ -1073,16 +1095,40 @@ async function start(C, ST, A, EXM) {
         f.gagWait = 0; f.gag = {t0: now, x: f.x, z: f.z}; b.gagUntil = now + 6500; cam.cut3 = true;   // монтажная склейка на тренера, без проезда камеры
         f.gagEnd = performance.now() + 4200;
       }
-      let gk6 = 0;
+      /* 02.12.2026 — второй «прикол» (слова владельца: «когда гол, тренер может прокатиться на коленях по полю»; только показ в 3D,
+         на матч не влияет): тренер ЗАБИВШЕЙ команды разбегается к полю, едет на коленях ~4,5 м, замирает, встаёт и идёт обратно.
+         Примерно один гол из трёх (по времени гола; с бутылкой соперника на одном голе не совпадает — у неё другой остаток),
+         не чаще общего срока «приколов» (45 с) и только когда режиссёр закончил с голом. ?gag=4 — после каждого гола (проверка),
+         ?gag=0 — выключить. KS — сроки сценки, мс: разбег, конец скольжения, пауза на коленях, подъём, возврат к скамейке. */
+      if (GAG && celeT === t && crowd.t0 !== f.ksT0) { f.ksT0 = crowd.t0; if (GAG4 || (!GAGF && Math.floor(crowd.t0) % 3 === 1)) f.ksWait = now + 30000; }
+      if (f.ksWait && now > f.ksWait) f.ksWait = 0;
+      if (f.ksWait && !f.ks && !f.gag && now - f.ksT0 > 2500 && f.x !== undefined && gagShow('kslide', f.x + KS.runM + KS.slideM - .6, f.z, .75, 'Тренер «' + String(tm.name || '').slice(0, 18) + '» едет на коленях',
+          {needCut: true, ms: KS.up + 600, az: (f.z > 0 ? -1 : 1) * .4, el: .16, dist: 7.5, force: GAG4})) {   // камера с поля, спереди-сбоку: он едет на зрителя
+        f.ksWait = 0; f.ks = {t0: now, x: f.x, z: f.z}; cam.cut3 = true; f.ksEnd = performance.now() + KS.up + 600; STAT.kslide = (STAT.kslide || 0) + 1;
+      }
+      if (f.ksEnd && performance.now() > f.ksEnd) { f.ksEnd = 0; cam.cut3 = true; }
+      let gk6 = 0, ksx = 0, ksv = 0;
+      if (f.ks) { const g = now - f.ks.t0;
+        if (g < KS.run) { ksx = KS.runM * g / KS.run; ksv = KS.runM / KS.run * 1000; pz = null; }                                  // разбег к полю
+        else if (g < KS.slide) { const q = (g - KS.run) / (KS.slide - KS.run); ksx = KS.runM + KS.slideM * (1 - (1 - q) * (1 - q)); pz = 'kslide'; }   // едет на коленях, тормозит
+        else if (g < KS.hold) { ksx = KS.runM + KS.slideM; pz = 'kslide'; }
+        else if (g < KS.up) { ksx = KS.runM + KS.slideM; pz = 'getup'; }
+        else { ksx = KS.runM + KS.slideM; pz = 'cele'; }
+        gk6 = 1 - sm01((g - KS.up) / (KS.back - KS.up));
+        f.ksPos = {x: f.ks.x + ksx, z: f.ks.z, g};
+        if (g > KS.back) { f.ks = null; f.ksPos = null; gk6 = 0; } }
       if (f.gagEnd && performance.now() > f.gagEnd) { f.gagEnd = 0; cam.cut3 = true; }   // и обратно — тоже склейкой
       if (f.gag) { const g = now - f.gag.t0; pz = g < 700 ? 'argue' : g < 3700 ? 'cthrow' : g < 6500 ? 'arms' : pz; gk6 = 1 - sm01((g - 5000) / 2500);
         if (g > 12000) { f.gag = null; bottle.visible = false; gk6 = 0; } }
-      const nx = lerp(X3(cp.x), f.gag ? f.gag.x : 0, gk6), nz = lerp(Z3(cp.y), f.gag ? f.gag.z : 0, gk6), vz = f.cx !== undefined ? (nz - f.cz) / Math.max(dt, .001) : 0;
+      const hold = f.ks ? {x: f.ks.x + ksx, z: f.ks.z} : f.gag ? f.gag : {x: 0, z: 0};
+      const nx = lerp(X3(cp.x), hold.x, gk6), nz = lerp(Z3(cp.y), hold.z, gk6), vz = f.cx !== undefined ? (nz - f.cz) / Math.max(dt, .001) : 0;
+      const vx = f.ks && f.cx !== undefined ? (nx - f.cx) / Math.max(dt, .001) : 0;
       f.cx = nx; f.cz = nz; f.x = nx; f.z = nz;
-      const want = Math.abs(vz) > .2 ? (vz > 0 ? 0 : Math.PI) : Math.PI / 2;
+      const want = f.ks && now - f.ks.t0 > KS.up && vx < -.3 ? -Math.PI / 2 : f.ks ? Math.PI / 2 : Math.abs(vz) > .2 ? (vz > 0 ? 0 : Math.PI) : Math.PI / 2;   // сценка на коленях: лицом к полю, обратно — лицом к скамейке
       f.yaw = f.yaw + Math.atan2(Math.sin(want - f.yaw), Math.cos(want - f.yaw)) * Math.min(1, dt * 6);
-      A.animate(C, f, {t: 2, s: 50 + t, n: 0, vx: 0, vy: vz / 60 / K}, {down: false, active: false, v: 0, pz}, now, dt);
+      A.animate(C, f, {t: 2, s: 50 + t, n: 0, vx: (f.ks ? (ksv || vx) : 0) / 60 / K, vy: vz / 60 / K}, {down: false, active: false, v: 0, pz}, now, dt);
       f.root.position.set(f.x, 0, f.z); f.root.rotation.y = f.yaw; f.root.visible = true;
+      if (f.ks && pz === 'kslide') armsUp(f, now, sm01((now - f.ks.t0 - KS.run) / 350));
       if (f.gag) bottleTick(f, now - f.gag.t0, dt);
     }
     // отсечение фигур вне кадра (у скелетных моделей своё отсечение выключено — рамка не ходит за костями): шар 1,6 м вокруг фигуры
