@@ -3444,6 +3444,16 @@ function updatePlay(now) {
       const sp = cur + clamp(target - cur, -acc * (calmRun ? CALM_BRK0 / CALM_ACC : 1) * (soft ? CALM_BRAKE : 1.4), acc);   // разгон мягче, тормозит как прежде
       p.ux = Math.cos(a) * sp; p.uy = Math.sin(a) * sp;
     }
+    // естественность (03.12): подкат в «фоне» — скольжение на метр-полтора с торможением и подъём на месте, а не полёт на скорости
+    // спринта (раньше игрок в позе подката ехал ещё 3–4 м и тут же бежал дальше). Эпизод от бота не трогаем: там подкат идёт к точке.
+    if (!step && p.pose && p.pose.k === 'slide') {
+      const k = (now - p.pose.t0) / Math.max(1, p.pose.until - p.pose.t0);
+      if (k < 1.5) {
+        if (!p.pose.sv) { const c = Math.hypot(p.ux || 0, p.uy || 0) || 1; p.pose.sv = {x: p.ux / c, y: p.uy / c, v: Math.min(c, SLIDE_V)}; }
+        const sv = p.pose.sv, f = k < 1 ? (1 - k) * (1 - k) : 0;
+        p.ux = sv.x * sv.v * f; p.uy = sv.y * sv.v * f;
+      }
+    }
   }
   for (let i = 0; i < list.length; i++) for (let j = i + 1; j < list.length; j++) {
     const a = list[i], b = list[j], d = dd(a, b);
@@ -3725,7 +3735,7 @@ function director(now) {
   if (dribbleUntil === -1) { dribbleUntil = now + 140; return; }   // в одно касание
   if (hp.t !== own) { if (!bg.wrongAt) bg.wrongAt = now; } else bg.wrongAt = 0;   // мяч у «не той» команды по ходу игры — скоро потеряет
   // атака у чужой штрафной не длится вечно (ударов в «фоне» нет): 6 с давления — и она захлёбывается, мяч уходит обороне
-  if (hp.t === own && d0 > .7 && !hp.gk) { if (!bg.deepAt) bg.deepAt = now; else if (now - bg.deepAt > 6000) { bg.own = 1 - own; bg.deepAt = 0; } } else if (hp.t !== own || d0 < .58) bg.deepAt = 0;
+  if (hp.t === own && d0 > .7 && !hp.gk) { if (!bg.deepAt) bg.deepAt = now; else if (now - bg.deepAt > BOX_PATIENCE) { bg.own = 1 - own; bg.deepAt = 0; } } else if (hp.t !== own || d0 < .58) bg.deepAt = 0;
   const cnt = counterOn(hp.t, now);                                // контратака: отобрали — думать некогда, сразу вперёд
   const ph = rhPhase(hp.t), calm = ph === 'calm' || ph === 'breath', fast = ph === 'attack', u = urgency(hp.t);
   if (!dribbleUntil) {                                             // сколько думает: спокойно — дольше, в атаке и когда горят — быстрее
@@ -3768,7 +3778,7 @@ function director(now) {
       + (pa0 ? -1.3 : 0) + (hp.fr === 'playmaker' || hp.fr === 'support' ? .45 : 0)});   // вразрез — чаще от плеймейкера и «под нападающим»
   }
   if (!hp.gk) {
-    const ahead = at(hp.t, clamp(d0 + .11, .05, .88), clamp(x0 + ((hp.t === own ? flowSide(hp) : .5) - x0) * .35, .06, .94)), room = openness(ahead, hp.t);   // ведёт — к флангу хода игры
+    const ahead = at(hp.t, clamp(d0 + .11, .05, laneMode() ? BOX_EDGE : .88), clamp(x0 + ((hp.t === own ? flowSide(hp) : .5) - x0) * .35, .06, .94)), room = openness(ahead, hp.t);   // ведёт — к флангу хода игры
     const ran = ranOf(hp);                                         // уже провёз мяч — дальше пас, а не сольный проход через всё поле
     if (ran < RUN_MAX && !(hp.fr === 'stopper' && d0 > .36)) opts.push({k: 'carry', to: ahead, s: (ran > .12 ? -(ran - .12) * 10 : 0) + room / 60 - .2 + (hp.role === 'att' ? .4 : hp.role === 'def' ? -.3 : 0) - (d0 > .8 ? 1.5 : 0) + (tech(hp) ? (press < 70 ? .85 : .5) : 0) + (calm && !cnt ? -.4 : fast ? .3 : 0)
       + (pivot ? -.9 : hp.fr === 'stopper' || hp.fr === 'anchor' ? -.5 : wbSide(hp) && Math.abs(x0 - .5) > .25 ? .35 : 0)});   // технарь охотнее идёт в обводку (на соперника — тем более); таран и стоппер мяч не возят
@@ -3903,6 +3913,8 @@ function shapeBallTick(dt) {
    владельца на пути к своим воротам и ждёт. Раньше он спринтом летел на каждого, кто принял пас, — больше четверти всех резких
    разворотов на поле давал он один. Эпизоды от бота — как раньше. */
 const ONE_T_ROOM = 80;   // соперник ближе ~3,6 м к принимающему — тот играет в одно касание
+const BOX_PRESS = .62, BOX_PATIENCE = 4000, BOX_EDGE = .81;   // «фон» у чужих ворот (ударов в «фоне» нет): защита отбирает, давление не дольше 4 с, с мячом в штрафную не входят
+const SLIDE_V = 110;     // подкат в «фоне»: начальная скорость скольжения не больше ~5 м/с, гаснет за время позы (путь ~1 м)
 const HOLD_OFF = 64, FREE_ROOM = 60, BACK_LESS = .6, FWD_MORE = .3;   // свободен (соперник дальше FREE_ROOM, ~2,7 м) — пас назад дешевле на BACK_LESS, вперёд дороже на FWD_MORE
 // игрок команды с мячом без срочного дела (открывается под пас, идёт на своё место): в спокойном розыгрыше — трусцой, бегом —
 // только издалека (дальше ~9 м), в атаке, контратаке и на штурме; эпизод от бота — бегом, как раньше
@@ -3943,6 +3955,7 @@ function holdOff(p, now) {
   if (step || !rh.on || restart || throwIn) return false;
   const hp = holderP(), t = hp ? hp.t : ball.recv ? poss : -1;
   if (t < 0 || t === p.t || bgOwner(now) !== t) return false;
+  if (hp && depthOf(t, hp.y) > BOX_PRESS) return false;        // у своей штрафной не «встречают» — идут в отбор (иначе стоят у ворот и не бьют)
   return tac(p.t) !== 'press' && !rushing(p.t) && !counterOn(t, now);
 }
 function pressAt(free) {
@@ -4956,15 +4969,22 @@ function restPose(p, v) {
   return !p.gk && v < .15 && tired(p) && p.tl !== 'engine' && !!S
     && (stopped || S.phase !== 'play' || !!restart || !!throwIn || (rh.on && rh.ph === 'breath') || (!!crowd && crowd.kind !== 'box' && crowd.kind !== 'wall')) ? 'knees' : null;
 }
+const BACK_V = .6;                           // до этой скорости (ед. за кадр 60 Гц, ~1,6 м/с — шаг) можно пятиться и смотреть не по ходу
 function figTick(p, now) {                    // курс, шаг и поза фигуры (было начало drawPlayer) — общие для 2D и 3D
   const down = p.lie || p.hurt ? true : downed && downed.k === key(p.t, p.s) && now < downed.until && (downed.roll ? 'roll' : true);   // roll — катается, за лицо; lie/hurt — травма
   const active = !!focus[key(p.t, p.s)];
   const v = Math.hypot(p.vx || 0, p.vy || 0);
   const facing = p.face && now < p.face.until;
   let want = facing ? p.face.a : v > .25 ? Math.atan2(p.vy, p.vx) : Math.atan2(ball.y - p.y, ball.x - p.x);
+  // естественность (03.12): спиной вперёд не бегают. Взгляд «на мяч / на точку» держится, пока игрок стоит или идёт шагом;
+  // движется быстрее шага (BACK_V, ~1,6 м/с) в другую сторону — корпус по ходу бега (пас в ход принимают лицом вперёд, а не пятясь)
+  if (facing && v > BACK_V && !down && !(p.pose && now < p.pose.until)) {
+    const mv = Math.atan2(p.vy, p.vx);
+    if (Math.abs(Math.atan2(Math.sin(mv - want), Math.cos(mv - want))) > 1.6) want = mv;
+  }
   // пятится, не теряя мяч из виду: отходит назад шагом или трусцой, а мяч за спиной по ходу — корпус к мячу, а не к цели
   // (с запасом: начинает пятиться при мяче почти за спиной, перестаёт — когда мяч уже заметно сбоку, чтобы не дёргался)
-  if (!facing && v > .25 && v < 1.7 && holder !== key(p.t, p.s) && !p.gone && !down && dd(p, ball) < 300) {
+  if (!facing && v > .25 && v < BACK_V && holder !== key(p.t, p.s) && !p.gone && !down && dd(p, ball) < 300) {   // пятятся только шагом (было до 4,6 м/с — «бег спиной вперёд»)
     const ab = Math.atan2(ball.y - p.y, ball.x - p.x), off = Math.abs(Math.atan2(Math.sin(ab - want), Math.cos(ab - want)));
     p.bp = off > (p.bp ? 1.6 : 2.3);
     if (p.bp) want = ab;
