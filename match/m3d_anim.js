@@ -103,10 +103,14 @@ const ACT = {
   kick: {clips: ['kick_soccerball', 'kick_soccerball_2', 'rohr_kick_power'], run: 'strike_foward_jog', hit: true, rm: .5, style: true},
   pass: {clips: ['soccer_pass', 'rohr_kick_side'], run: 'strike_foward_jog', hit: true, rm: .5, style: true},
   plant: {clips: ['soccer_pass', 'rohr_kick_side'], plant: true, style: true},
-  slide: {clips: ['slide', 'soccer_tackle', 'soccer_tackle_2', 'defend_run_tackle'], rm: .8, hit: true, lead: .45, rate: 1.25, persist: true},
-  poke: {clips: ['soccer_tackle_3', 'soccer_trip'], rm: .6, hit: true, lead: .35, rate: 1.2, persist: true},
-  head: {clips: ['soccer_header', 'header_soccerball'], hit: true, rm: .5, lead: .45, rate: 1.7, persist: true},
-  headh: {clips: ['jump_header'], hit: true, rm: .6, lead: .55, rate: 1.8, persist: true}, fish: {clips: ['jump_header'], hit: true, rm: 1, lead: .55, rate: 1.8, persist: true},
+  /* 08.12, «не летают»: путь таза записи у подката был .8 — тело уезжало на 3–5 м от места игрока и за 0,2 с возвращалось рывком;
+     теперь .15 (до метра). Запись, что кончается лёжа (defend_run_tackle), убрана — после неё вставали рывком. Отбор «в ноги» (poke) —
+     выпад ногой стоя, а не падение на газон. «Схватился за голову» (headh) — жест, а не прыжок головой. Удар головой — без ускорения
+     в 1,7 раза (прыжок был «пружиной»). */
+  slide: {clips: ['slide', 'soccer_tackle', 'soccer_tackle_2'], rm: .15, hit: true, lead: .45, rate: 1.25, persist: true},
+  poke: {clips: ['rohr_kick_side', 'soccer_pass'], hit: true, lead: .2, rate: 1.2},
+  head: {clips: ['soccer_header', 'header_soccerball'], hit: true, lead: .32, rate: 1.2, persist: true},
+  headh: {clips: ['sad_cover_face', 'sad_frustration'], upper: 'moving', loop: true}, fish: {clips: ['jump_header'], hit: true, rm: 1, lead: .55, rate: 1.8, persist: true},
   bike: {clips: ['kick_bicycle', 'scissor_kick'], hit: true, rm: .7}, volley: {clips: ['scissor_kick'], hit: true, rm: .7},
   chest: {clips: ['chest_receive']},
   dive: {clips: ['goalkeeper_diving_save', 'goalkeeper_diving_save_2', 'rohr_gk_save_1', 'rohr_gk_save_2'], rm: 1, side: true},
