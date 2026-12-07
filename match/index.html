@@ -501,7 +501,7 @@ function roleAttack(p, depth, xf, bd, bx, now, rush, tk, cnt) {
     case 'target':                         // на плече у последнего защитника, по центру (линию офсайда держит общий код)
       depth = Math.max(depth, bd + .22); xf = .5 + (p.b.xf - .5) * .45 + (bx - .5) * .1; break;
     case 'support': if (cnt) break;        // опускается за мячом — между линиями
-      depth = clamp(bd + (bd > .6 ? .13 : .09) + Math.sin(now / 1700 + p.s) * .025, .42, .86);   // мяч у чужой штрафной — в неё; к своей штрафной не опускается (оттуда до удара далеко)
+      depth = clamp(bd + (bd > .6 ? .11 : .07) + Math.sin(now / 1700 + p.s) * .025, .4, .86);   // мяч у чужой штрафной — в неё; к своей штрафной не опускается (оттуда до удара далеко)
       depth = Math.max(.42, Math.min(depth, offsideLine(p.t) - .07));          // и у чужой штрафной — между линиями, за спиной у тарана, а не на одной линии с ним
       xf = clamp(bx + (p.b.xf < .5 || (p.b.xf === .5 && p.s % 2) ? -.16 : .16), .14, .86); break;
   }
@@ -1117,6 +1117,7 @@ function showMap() {                                      // карта удар
    команда с мячом катает его пасами в средней зоне, соперник держит строй и прессингует. Счёт и события от этого
    не зависят — только показ. Поле 840 единиц ≈ 40 м: рывок ~8 м/с, пас ~14 м/с, удар ~25 м/с. */
 const SPD = {walk: 45, jog: 95, run: 135, sprint: 170};
+const V_TOP = 190;                         // предел скорости игрока, ед./с (~8,7 м/с), с любыми надбавками
 const ACC = 480;                       // разгон, единиц/с²
 let holder = null;                     // ключ игрока, у которого мяч в ногах
 let dribbleUntil = 0, restart = null;  // restart — разводка/ввод: {t, until}
@@ -3411,7 +3412,8 @@ function updatePlay(now) {
     let gait = T.sp || 'jog';                                     // до места близко — идёт шагом или трусцой, а не бежит
     if (!sharp) { if (d < 18) gait = 'walk'; else if (d < 70 && gait === 'run') gait = 'jog'; }
     // сцена отстаёт от бота и эпизоды идут быстрее — игроки тоже: иначе не успеют к мячу и его придётся «довозить»
-    const vmax = SPD[gait] * legs * (S && S.teams[p.t].rush && gait !== 'walk' ? 1.08 : 1) * Math.sqrt(speed());
+    // 08.12: и всё же не быстрее человека — V_TOP (~8,7 м/с): раньше быстрые ноги × штурм × догон давали до 12 м/с
+    const vmax = Math.min(V_TOP, SPD[gait] * legs * (S && S.teams[p.t].rush && gait !== 'walk' ? 1.08 : 1) * Math.sqrt(speed()));
     // без беготни (02.12, третий заход): прессингующий в «фоне» подбегает к владельцу, заранее сбрасывая ход (~5 м/с²),
     // а не летит спринтом до последнего шага и не встаёт «в стену»
     const prs = !step && !!(holder || ball.recv) && !!plan && (plan.press[p.t] === p || plan.press2[p.t] === p);
@@ -3463,7 +3465,7 @@ function updatePlay(now) {
     const lead = holder && (focus[holder] && (holder === key(a.t, a.s) || holder === key(b.t, b.s)));   // ведущий эпизода с мячом не упирается в соперника
     const lim = brawl && brawl.tgt[key(a.t, a.s)] && brawl.tgt[key(b.t, b.s)] ? 11 : BODY_R;   // в драке — грудь в грудь
     if (d > 0 && d < lim && !lead && !(crowd && (crowd.kind === 'celebrate' || crowd.kind === 'mass'))) {
-      const push = (lim - d) * BODY_PUSH * dt, nx = (a.x - b.x) / d, ny = (a.y - b.y) / d;
+      const push = Math.min((lim - d) * BODY_PUSH, 45) * dt, nx = (a.x - b.x) / d, ny = (a.y - b.y) / d;
       a.x += nx * push; a.y += ny * push; b.x -= nx * push; b.y -= ny * push;
     }
   }
@@ -3609,7 +3611,7 @@ function brainCross(hp, now) {             // навес из глубины ф�
     strike(2); kick(); moveBall(box, dd(ball, box) / 330 * 1000, 40, 'ease'); ball.cv = bgRnd(-20, 20);
     if (who) { focus[key(who.t, who.s)] = box; setTimeout(() => delete focus[key(who.t, who.s)], 1400); }
     if (who === def && def) setTimeout(() => {                         // защитник выносит головой подальше от ворот
-      if (step || holderP()) return; pose(def, 'head', 500); strike(2, true); kick();
+      if (step || holderP()) return; pose(def, ball.h > 20 && dd(def, ball) < 30 ? 'head' : 'kick', 500); strike(2, true); kick();   // головой — только по мячу в воздухе, а опустился — выносит ногой
       moveBall(at(hp.t, bgRnd(.35, .55), bgRnd(.15, .85)), 900, 46, 'out'); poss = def.t; }, dd(ball, box) / 330 * 1000);
     else if (who === gk && gk && lv(gk, 'kp') === 0) setTimeout(() => {    // ненадёжный вратарь не ловит — выбивает кулаками
       if (step || holderP()) return; pose(gk, 'throw', 420); strike(1, true); kick();
@@ -3850,7 +3852,7 @@ function bgShot(hp, now) {
     if (holderP() !== hp || !live()) { if (blk) delete focus[key(blk.t, blk.s)]; return; }
     shoot(to, 500, over ? 46 : sh === 'block' ? 5 : 10, false, hp, 'plain'); poss = d;
     const fly = ball.d;
-    if (sh === 'catch') { focus[key(gk.t, gk.s)] = to; if (Math.abs(to.x - gk.x) > 9) { gk.dive = performance.now(); pose(gk, 'dive', 700, Math.sign(to.x - gk.x)); } }
+    if (sh === 'catch') { focus[key(gk.t, gk.s)] = to; if (Math.abs(to.x - gk.x) > 35) { gk.dive = performance.now(); pose(gk, 'dive', 700, Math.sign(to.x - gk.x)); } }
     setTimeout(() => {
       if (blk) delete focus[key(blk.t, blk.s)];
       if (gk) delete focus[key(gk.t, gk.s)];
