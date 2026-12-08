@@ -1255,6 +1255,19 @@ function acquireTick(now) {
     if (!pendingKick) windup(hp, p, 130, () => { if (holderP() === hp) passTo(p, 380); });
     return;
   }
+  /* 08.12: у вратаря из рук мяч не отбирают. Раньше ближайший соперник подбегал и «отбирал» подкатом — после пойманного удара или
+     пенальти мяч из рук вратаря оказывался у нападающего, и тот бил с двух метров. Теперь вратарь сам выбивает мяч в поле (в сторону
+     того, кому он нужен, не ближе ~40 % поля), а соперник подбирает ничейный мяч обычным путём. Только показ: исход решил бот. */
+  if (hp && hp.gk && hp.t !== p.t && depthOf(hp.t, hp.y) < .22) {
+    if (A.f) { delete focus[A.f]; A.f = null; }
+    if (A.gkAt === undefined) A.gkAt = now;
+    if (now - A.gkAt < 350 || pendingKick || (hp.diveEnd && now < hp.diveEnd + DIVE_REC)) return;   // поймал, встал, поднял голову
+    const to = at(hp.t, clamp(depthOf(hp.t, p.y), .4, .6), clamp((lerp(hp.x, p.x, .8) - M) / (W - 2 * M), .15, .85));
+    hp.face = {a: Math.atan2(to.y - hp.y, to.x - hp.x), until: now + 500};
+    pose(hp, 'kick', 480, 0); strike(2, true); kick(); moveBall(to, 850, 44, 'out');
+    if (step) focus[key(hp.t, hp.s)] = {...at(hp.t, .03, .5), sp: 'run'};   // выбил — и назад в рамку: к удару эпизода он на месте
+    return;
+  }
   if (flying && ball.h > 4) return;                               // мяч в воздухе — ждём, где опустится
   // кто идёт отбирать/подбирать: ближайший, но начавший погоню не меняется на соседа, пока тот не намного ближе
   const tgt = hp || ball, cur = A.f && players[A.f], best = nearestTo(tgt, teamPlayers(p.t, true)) || p;
@@ -1331,6 +1344,11 @@ function passTo(p, speed, kind) {         // пас в ноги с упрежд�
 function nearestTo(pt, list) { let best = null, bd = 1e9; for (const q of list) { const d = dd(q, pt); if (d < bd) { bd = d; best = q; } } return best; }
 function near(p, r) { return {x: clamp(p.x + rnd(-r, r), M + 8, W - M - 8), y: clamp(p.y + rnd(-r, r), M + 8, H - M - 8)}; }
 function shooter(a) { return P(a.t, a.s) || teamPlayers(a.t, true)[0]; }
+/* вратарь после нырка (08.12): приземлился — и встаёт на месте (DIVE_REC мс), а не бежит дальше в тот же миг: в 3D запись нырка
+   доигрывается до конца (падение и подъём, m3d_anim.js), раньше её обрывали в воздухе и вратарь «вставал рывком» */
+const DIVE_REC = 1150;
+const HEAD_H = 17;        // 08.12: головой бьют по мячу не ниже ~1,4 м (30 — перекладина, 2,44 м); было 9 — удар головой по мячу на уровне пояса. Ниже — ногой с лёта
+function gkDive(gk, ms, dir) { const now = performance.now(); gk.dive = now; gk.diveEnd = now + ms; pose(gk, 'dive', ms, dir); }
 function pose(p, k, ms, dir) { if (p) { const now = performance.now(); p.pose = {k, t0: now, until: now + ms, dir: dir || 0}; } }   // t0 — поза идёт по фазам (замах → удар → доводка)
 function goalMouth(t, y) { const g = goalOf(t); return {x: g.x, y: g.y + (t === 0 ? y : -y)}; }
 function approach(a) {                     // бьющий получает мяч (пас, подбор или отбор) и выходит на удар
@@ -1400,7 +1418,7 @@ function shotSteps(a, to, arc, after, aim, fire) {  // aim(gk) — уточни�
     let wu = 140;
     if (air && sh && (holderP() || dd(sh, ball) > 14)) air = false;     // с лёта — только если мяч долетел до него самого
     if (sh && !air && !set && holder !== key(sh.t, sh.s)) { acquire = null; giveBall(sh); wu = clamp(ball.gd, 140, 700); }
-    const head = air && ball.h > 9, gk0 = teamPlayers(1 - a.t).find(p => p.gk);
+    const head = air && ball.h > HEAD_H, gk0 = teamPlayers(1 - a.t).find(p => p.gk);
     if (aim) aim(gk0);
     if (set) setTimeout(() => { if (crowd && (crowd.kind === 'wall' || crowd.kind === 'clearbox')) crowd = null; }, 700);   // после удара стенка расходится
     setTimeout(() => { if (crowd && crowd.kind === 'box') crowd = null; }, 900);         // удар после углового — штрафная расходится
@@ -2072,7 +2090,7 @@ function build(a) {
       if (wood) into.x = W / 2 + sgn * rnd(32, 42);
       const post = {x: W / 2 + sgn * 52, y: goalOf(a.t).y};
       if (!setPiece) steps.push(...lead(a));
-      steps.push(...shotSteps(a, wood ? post : into, pen ? 4 : 18, gk => { if (gk) { gk.dive = performance.now(); pose(gk, 'dive', 900, Math.sign(into.x - gk.x)); } }, undefined, () => {
+      steps.push(...shotSteps(a, wood ? post : into, pen ? 4 : 18, gk => { if (gk) { gkDive(gk, 900, Math.sign(into.x - gk.x)); } }, undefined, () => {
         if (wood) { ball.hEnd = rnd(4, 14); ball.next = {to: into, d: 190, arc: 0, mode: 'out', fn: () => woodHit(post)}; }   // внутренняя сторона штанги — и в сетку
         else if (defl) deflect(1 - a.t, into);
       }));
@@ -2133,7 +2151,7 @@ function build(a) {
       const tip = a.out === 'corner';                // дальше угловой: вратарь в прыжке переводит мяч за лицевую
       const kp = lv(teamPlayers(d).find(p => p.gk), 'kp'), catchIt = !tip && !a.parry && rnd() < (kp === 2 ? .85 : kp === 0 ? .15 : .5);   // parry — бот: отбил перед собой
       if (!setPiece) steps.push(...lead(a));
-      steps.push(...shotSteps(a, hit, pen ? 4 : 14, gk => { if (gk) { focus[key(gk.t, gk.s)] = hit; gk.dive = performance.now(); pose(gk, 'dive', 900, Math.sign(hit.x - gk.x)); } },
+      steps.push(...shotSteps(a, hit, pen ? 4 : 14, gk => { if (gk) { focus[key(gk.t, gk.s)] = hit; gkDive(gk, 900, Math.sign(hit.x - gk.x)); } },
         gk => {                                    // в досягаемости прыжка; вышел из ворот на навес — мяч ему в руки, а не за спину
           const outG = gk && Math.abs(gk.y - goalOf(a.t).y) > 34;
           if (gk && dd(gk, goalOf(a.t)) < 90) hit.x = clamp(gk.x + rnd(-30, 30) * (outG ? .5 : 1), W / 2 - 46, W / 2 + 46);
@@ -2419,7 +2437,7 @@ function build(a) {
         if (def) focus[key(def.t, def.s)] = {...land, sp: 'sprint'};
       }, wait: now => !def || dd(def, ball) < 16 && now - ball.t0 >= ball.d * .8});
       steps.push({d: 1000, poss: 1 - a.t, run: () => {
-        crowd = null; const head = play === 'head' || (!play && ball.h > 9);
+        crowd = null; const head = play === 'head' || (!play && ball.h > HEAD_H);
         if (def) delete focus[key(def.t, def.s)];
         if (play === 'catch' && def) {                      // в прыжке — мяч в руках, и быстро — рукой партнёру в начало атаки
           giveBall(def); carry = key(def.t, def.s); pose(def, 'carry', 900);
@@ -3002,7 +3020,7 @@ function lifeTick(now) {
     for (const p of teamPlayers(crowd.t, true)) {
       const d = dd(p, crowd.to);
       if (key(p.t, p.s) === crowd.sh) { if (!crowd.cel) lifePose(p, d > 34 ? 'plane' : 'cele', 450); }   // с жестом — выше
-      else if (d < (crowd.cel ? 70 : 40)) { lifePose(p, crowd.cel ? 'cele' : (p.s + Math.floor(now / 900)) % 3 ? 'hug' : 'cele', 450); p.face = {a: Math.atan2(crowd.to.y - p.y, crowd.to.x - p.x), until: now + 300}; }
+      else if (d < (crowd.cel ? 70 : 40)) { lifePose(p, crowd.cel ? 'cele' : (p.s + (crowd.t0 ? Math.floor(crowd.t0 / 900) : 0)) % 3 ? 'hug' : 'cele', 450);   /* 08.12: жест партнёра — один на всё празднование (менялся каждые 0,9 с — в 3D запись стартовала заново, рывком) */ p.face = {a: Math.atan2(crowd.to.y - p.y, crowd.to.x - p.x), until: now + 300}; }
     }
     for (const p of teamPlayers(1 - crowd.t, true)) lifePose(p, (p.s + p.t) % 3 ? 'hips' : 'headh', 450);
     return;
@@ -3459,6 +3477,7 @@ function updatePlay(now) {
         p.ux = sv.x * sv.v * f; p.uy = sv.y * sv.v * f;
       }
     }
+    if (p.gk && p.diveEnd && now >= p.diveEnd && now < p.diveEnd + DIVE_REC) { const f = Math.max(0, 1 - dt * 9); p.ux = (p.ux || 0) * f; p.uy = (p.uy || 0) * f; }   // после нырка встаёт на месте
   }
   for (let i = 0; i < list.length; i++) for (let j = i + 1; j < list.length; j++) {
     const a = list[i], b = list[j], d = dd(a, b);
@@ -3852,7 +3871,7 @@ function bgShot(hp, now) {
     if (holderP() !== hp || !live()) { if (blk) delete focus[key(blk.t, blk.s)]; return; }
     shoot(to, 500, over ? 46 : sh === 'block' ? 5 : 10, false, hp, 'plain'); poss = d;
     const fly = ball.d;
-    if (sh === 'catch') { focus[key(gk.t, gk.s)] = to; if (Math.abs(to.x - gk.x) > 35) { gk.dive = performance.now(); pose(gk, 'dive', 700, Math.sign(to.x - gk.x)); } }
+    if (sh === 'catch') { focus[key(gk.t, gk.s)] = to; if (Math.abs(to.x - gk.x) > 35) { gkDive(gk, 700, Math.sign(to.x - gk.x)); } }
     setTimeout(() => {
       if (blk) delete focus[key(blk.t, blk.s)];
       if (gk) delete focus[key(gk.t, gk.s)];
