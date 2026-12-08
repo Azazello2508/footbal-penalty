@@ -108,12 +108,19 @@ const ACT = {
      выпад ногой стоя, а не падение на газон. «Схватился за голову» (headh) — жест, а не прыжок головой. Удар головой — без ускорения
      в 1,7 раза (прыжок был «пружиной»). */
   slide: {clips: ['slide', 'soccer_tackle', 'soccer_tackle_2'], rm: .15, hit: true, lead: .45, rate: 1.25, persist: true},
-  poke: {clips: ['rohr_kick_side', 'soccer_pass'], hit: true, lead: .2, rate: 1.2},
+  /* 08.12, проверка глазами (покадрово): soccer_pass в роли отбора — мах ногой на уровне пояса рядом с соперником; вместо него короткий
+     тычок (kneeing_soccerball). «Схватился за голову»: в sad_cover_face руки у лица только с 1,4 по 4,2 с записи, а жест логики длится
+     2–4 с — половину времени фигура просто стояла; запись идёт с 1,1 с (from). В sad_frustration жеста почти нет (0,5 с) — убрана. */
+  poke: {clips: ['rohr_kick_side', 'kneeing_soccerball'], hit: true, lead: .2, rate: 1.2},
   head: {clips: ['soccer_header', 'header_soccerball'], hit: true, lead: .32, rate: 1.2, persist: true},
-  headh: {clips: ['sad_cover_face', 'sad_frustration'], upper: 'moving', loop: true}, fish: {clips: ['jump_header'], hit: true, rm: 1, lead: .55, rate: 1.8, persist: true},
+  headh: {clips: ['sad_cover_face'], upper: 'moving', loop: true, from: .15}, fish: {clips: ['jump_header'], hit: true, rm: 1, lead: .55, rate: 1.8, persist: true},
   bike: {clips: ['kick_bicycle', 'scissor_kick'], hit: true, rm: .7}, volley: {clips: ['scissor_kick'], hit: true, rm: .7},
   chest: {clips: ['chest_receive']},
-  dive: {clips: ['goalkeeper_diving_save', 'goalkeeper_diving_save_2', 'rohr_gk_save_1', 'rohr_gk_save_2'], rm: 1, side: true},
+  /* 08.12, «вратарь встаёт рывком»: запись нырка (3,2 с: прыжок, падение, подъём) обрывали через 0,9 с — в воздухе — и за 0,2 с ставили
+     вратаря на ноги; путь таза записи (rm 1) уносил тело на 2–3 м от места вратаря, откуда оно возвращалось скачком. Теперь запись
+     доигрывается (persist), путь таза — четверть (к мячу вратаря ведёт логика) и к подъёму сходит на нет (rmOut); пока вратарь лежит,
+     запись не уступает бегу (lie) и мяч в руках её не перебивает; логика это время держит вратаря на месте (DIVE_REC в index.html) */
+  dive: {clips: ['goalkeeper_diving_save', 'goalkeeper_diving_save_2', 'rohr_gk_save_1', 'rohr_gk_save_2'], rm: .25, side: true, persist: true, rmOut: .7, lie: true},
   reach: {clips: ['goalkeeper_catch', 'goalkeeper_catch_2', 'goalkeeper_catch_3', 'rohr_gk_save_3'], rm: .5, hit: true, lead: .5, persist: true},
   up: {clips: ['jump_up'], gk: ['defend_jump_swat', 'jump_up'], rm: .3, hit: true, lead: .3, persist: true},
   carry: {clips: ['goalkeeper_idle_2'], upper: true, loop: true},
@@ -265,7 +272,8 @@ export function animate(C, f, p, F3, now, dt) {
   if (down) pz = down === 'roll' ? 'roll' : p.lie || p.hurt ? 'hurt' : 'down';
   const pd = p.pose && now < p.pose.until ? p.pose : null;
   const token = pz ? pz + '|' + (pd ? pd.t0 : '') : null;
-  if (token !== an.lastPz) {
+  const diving = an.act && an.act.lie && !an.act.fadeOut && pz === 'carry';   // поймал в прыжке: сначала приземлится и встанет, потом — мяч у груди
+  if (token !== an.lastPz && !diving) {
     const prevPz = an.lastPz && an.lastPz.split('|')[0];
     an.lastPz = token;
     if (pz) startAct(f, pz, pd, gk, sp, now, prevPz, p);
@@ -315,20 +323,24 @@ export function animate(C, f, p, F3, now, dt) {
   let actS = null, actW = 0, upper = false;
   const a = an.act;
   if (a) {
-    const c = MV.clips[a.name];
+    let c = MV.clips[a.name];
     if (a.tMax !== undefined && typeof ball !== 'undefined' && ball.t0 > a.wall) {   // упор, а мяч уже ушёл без позы удара — доиграть удар
       a.tMax = undefined; a.persist = true; a.hold = false; a.fadeOut = false; a.moveOut = true; a.minT = (c.hit || c.dur * .45) + .1; a.rate = 1;
       if (Math.hypot(ball.tx - ball.fx, ball.ty - ball.fy) > 20) an.kick = {dir: Math.atan2(ball.tx - ball.fx, ball.ty - ball.fy), until: now + 450};
     }
+    if (a.afterT !== undefined && a.t >= a.afterT) { a.rate = a.after; a.afterT = undefined; }   // нырок: поза логики кончилась — доигрывает падение и подъём
     a.t += dt * (a.boostTo !== undefined && a.t < a.boostTo ? a.boost : a.rate);
     if (a.loop) a.t %= c.dur;
     if (a.tMax !== undefined) a.t = Math.min(a.t, a.tMax);
-    const end = !a.loop && a.t >= c.dur;
+    let end = !a.loop && a.t >= c.dur;
+    const low = a.lie && sampleH(c, Math.min(a.t, c.dur), _v2).y < c.hipsY * .7;   // лежит / встаёт — запись не обрываем
+    if (end && a.lie && low && a.name !== 'standing_up' && MV.clips.standing_up) {   // запись кончилась лёжа (бросок вперёд) — встаёт
+      a.name = 'standing_up'; a.t = 0; a.rate = 1.4; a.rm = 0; a.rmOutT = undefined; a.mirror = false; a.pz = 'getup'; c = MV.clips.standing_up; end = false; }
     if (end) { if (a.hold) a.t = c.dur; else a.fadeOut = true; }
-    if (a.moveOut && sp > 2.2 && a.t > a.minT) a.fadeOut = true;          // побежал после удара — запись уступает бегу
+    if (a.moveOut && sp > 2.2 && a.t > a.minT && !low) a.fadeOut = true;          // побежал после удара — запись уступает бегу
     a.w = a.fadeOut ? a.w - dt / .22 : Math.min(1, a.w + dt / .1);
     if (a.w <= 0) an.act = null;
-    else { actS = {name: a.name, t: Math.min(a.t, c.dur), mirror: a.mirror, rm: a.rm, loop: a.loop}; actW = sm(a.w); upper = a.upper === true || (a.upper === 'moving' && sp > .9); }
+    else { actS = {name: a.name, t: Math.min(a.t, c.dur), mirror: a.mirror, rm: a.rmOutT !== undefined && a.t > a.rmOutT ? a.rm * (1 - sm((a.t - a.rmOutT) / Math.max(.01, c.dur - a.rmOutT))) : a.rm, loop: a.loop}; actW = sm(a.w); upper = a.upper === true || (a.upper === 'moving' && sp > .9); }
   }
   pose(f, L, actS, actW, upper);
 }
@@ -349,6 +361,7 @@ function startAct(f, pz, pd, gk, sp, now, prevPz, p) {
   let name = gk && spec.gk ? seedPick(f, spec.gk) : seedPick(f, spec.clips, spec.style ? 0 : Math.floor((pd ? pd.t0 : now) / 997));
   if (!MV.clips[name] && spec.alt) name = seedPick(f, spec.alt, Math.floor(now / 997));
   if (window.__m3feint && pz === 'feint' && MV.clips[window.__m3feint]) name = window.__m3feint;   // отладка раскадровок
+  if (window.__m3act && MV.clips[window.__m3act[pz]]) name = window.__m3act[pz];                  // отладка раскадровок: {поза: запись}
   if (spec.run && sp > 2.4) name = spec.run;
   if (pz === 'dive' && pd && !pd.dir && MV.clips.gk_dive_run) name = 'gk_dive_run';           // шаг 6г: прямо на мяч — бросок вперёд
   if (name === 'defend_run_tackle') { /* длинный разбег записи — путь таза ограничен */ }
@@ -363,7 +376,8 @@ function startAct(f, pz, pd, gk, sp, now, prevPz, p) {
   const A = {persist: !!spec.persist, name, t: 0, rate: 1, w: an.act && !an.act.fadeOut ? an.act.w : 0, rm: spec.rm || 0, upper: spec.upper, loop: !!spec.loop, mirror: false, pz, minT: 0,
     hold: !!spec.hold, keep: !!spec.keep};
   if (spec.keep && an.act && an.act.keep) A.w = an.act.w;
-  if (name === 'defend_run_tackle' || name === 'gk_dive_run') A.rm = .35;      // долгий путь таза записи (4–8 м) — фигуру ведёт логика
+  if (name === 'defend_run_tackle') A.rm = .35;      // долгий путь таза записи (4–8 м) — фигуру ведёт логика
+  if (name === 'gk_dive_run') A.rm = .1;             // 08.12: бросок вперёд кончается лёжа, дальше — «встаёт» без пути таза: большой путь возвращался скачком
   const ms = pd ? Math.max(120, pd.until - pd.t0) : 600;
   if (spec.plant) {                                   // упор перед ударом: запись удара с начала — касание придётся на конец упора
     const hit = c.hit || c.dur * .45; A.rate = clamp(hit / (ms / 1000), .6, 1.8); A.hold = true;
@@ -392,7 +406,10 @@ function startAct(f, pz, pd, gk, sp, now, prevPz, p) {
   if (spec.side && pd) {                              // прыжок вратаря: в сторону удара (dir — по x поля), запись — зеркалом при надобности
     const want = pd.dir || 1, lxs = want * Math.cos(f.yaw), cdx = c.dh[0];
     A.mirror = Math.sign(lxs) !== Math.sign(cdx || 1);
-    A.rate = clamp(c.dur / Math.max(.6, ms / 1000) * .75, .8, 1.6); A.hold = true;
+    A.rate = clamp(c.dur / Math.max(.6, ms / 1000) * .75, .8, 1.6);
+    if (spec.persist) { A.afterT = Math.min(c.dur, A.rate * ms / 1000); A.after = clamp((c.dur - A.afterT) / 1.1, 1, 1.8); A.lie = !!spec.lie; A.moveOut = true; A.minT = A.afterT;
+      if (spec.rmOut && name !== 'gk_dive_run') A.rmOutT = c.dur * spec.rmOut; }
+    else A.hold = true;
   }
   A.ts = A.t; an.act = A;
 }
