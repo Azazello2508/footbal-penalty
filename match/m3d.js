@@ -1053,7 +1053,13 @@ async function start(C, ST, A, EXM) {
         f.tuck[s] = w * Math.exp(-dt * 2.5); f.bodyAt = -1; }
       { const a = f.an.act, free = !a || a.fadeOut || a.upper === 'moving' || a.loop && /idle/.test(a.name);   // взгляд на мяч
         f.an.lookW = lerp(f.an.lookW || 0, free && !F3.down ? 1 : 0, Math.min(1, dt * 5));
-        if ((Qt.tier > 1 || STAT.frames % 2 === 0) && !(f.off && Q.get('q6k') !== '0')) A.lookAt(C, f, X3(ball.x), Z3(ball.y), f.an.lookW); }
+        if ((Qt.tier > 1 || STAT.frames % 2 === 0) && !(f.off && Q.get('q6k') !== '0')) {
+          // осматривается (16.12): кто далеко от мяча — раз в 2–4 с на полсекунды поворачивает голову в сторону, потом снова на мяч; у каждого свой ритм
+          const far = f.t < 2 && !f.gk && Math.hypot(X3(ball.x) - f.x, Z3(ball.y) - f.z) > 7, per = 2100 + (f.seed >>> 3) % 1700, ph = (now + (f.seed >>> 5) % 4000) % per;
+          f.an.scan = lerp(f.an.scan || 0, far && free && !F3.down && ph < 620 ? (Math.floor((now + (f.seed >>> 5) % 4000) / per) % 2 ? 1 : -1) : 0, Math.min(1, dt * 9));
+          let tx = X3(ball.x), tz = Z3(ball.y); const s = f.an.scan * .95;
+          if (Math.abs(s) > .02) { const dx = tx - f.x, dz = tz - f.z; tx = f.x + dx * Math.cos(s) - dz * Math.sin(s); tz = f.z + dx * Math.sin(s) + dz * Math.cos(s); }
+          A.lookAt(C, f, tx, tz, f.an.lookW); } }
       placeTags(f, p, now, F3.down, F3.active);
       if (F3.active) ringAt(ri++, f.x, f.z, 0xfacc15, 1 + Math.sin(now / 120) * .08);
       else if (p.fresh) ringAt(ri++, f.x, f.z, 0x22c55e, .95 + Math.sin(now / 150) * .1);
