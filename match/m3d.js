@@ -895,10 +895,12 @@ async function start(C, ST, A, EXM) {
      Сразу, без доворота: новая фигура, фигура вернулась в кадр после паузы, склейка/повтор, скачок положения больше 1,5 м.
      Логика и движения (f.yaw) не меняются — сглажен только показ. ?yaw6p=0 — как было. */
   const YAW6P = Q.get('yaw6p') !== '0';
+  const YAW_TOP = 8.5;   // рад/с ≈ 490°/с
   function yawSm(f, tgt, dt, now, rp) {
     if (!YAW6P) return tgt;
     const jump = f.ysX === undefined || Math.hypot(f.x - f.ysX, f.z - f.ysZ) > 1.5 || now - f.ysT > 300 || rp !== f.ysRp;
     f.ysX = f.x; f.ysZ = f.z; f.ysT = now; f.ysRp = rp;
+    f.ysJ = jump;
     if (jump) return f.ys = tgt;
     const d = Math.atan2(Math.sin(tgt - f.ys), Math.cos(tgt - f.ys)), lim = 5.6 * dt;   // 5,6 рад/с ≈ 320°/с
     return f.ys += clamp(d * (1 - Math.exp(-dt * 14)), -lim, lim);
@@ -1042,7 +1044,10 @@ async function start(C, ST, A, EXM) {
       if (!skipA) { A.animate(C, f, p, F3, now, f.adt); f.adt = 0; }
       if (f.rimU) { const kk = kitOf(f.t), c = f.gk ? kk.gk.c1 : kk.c1, n = parseInt(c.slice(1), 16), lum = ((n >> 16) * .299 + ((n >> 8) & 255) * .587 + (n & 255) * .114) / 255;
         const wantA = (C.wideCam ? .34 : .16) * (lum < .25 ? 1.3 : .7); f.rimU.value.set(lum < .25 ? .85 : 1, lum < .25 ? .9 : 1, 1, lerp(f.rimU.value.w, wantA, Math.min(1, dt * 3))); }
-      f.root.position.set(f.x, 0, f.z); f.root.rotation.y = yawSm(f, f.yaw, dt, now, !!Rp) + (f.an.yawAdd || 0);
+      f.root.position.set(f.x, 0, f.z);
+      { const tg = yawSm(f, f.yaw, dt, now, !!Rp) + (f.an.yawAdd || 0);   // 22.12: показанный поворот фигуры — не быстрее YAW_TOP, из чего бы он ни складывался
+        if (f.ry === undefined || f.ysJ || !YAW6P) f.ry = tg; else f.ry += clamp(Math.atan2(Math.sin(tg - f.ry), Math.cos(tg - f.ry)), -YAW_TOP * dt, YAW_TOP * dt);
+        f.root.rotation.y = f.ry; }
       f.root.visible = true;
       if (!f.off || Q.get('q6k') === '0') footLock(f, dt);     // шаг 6к: вне кадра — не нужно; шаг 6г: стопы не тонут в газоне и не едут по нему
       if (SEP6K && f.down3 && !f.off) { f.root.updateMatrixWorld(true); const h = wp(f, 'Head'), l = wp(f, 'LeftToeBase'), r = wp(f, 'RightToeBase');   // шаг 6к: тело лежащего — для разведения
