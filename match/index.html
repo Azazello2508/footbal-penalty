@@ -1117,6 +1117,7 @@ function showMap() {                                      // карта удар
    команда с мячом катает его пасами в средней зоне, соперник держит строй и прессингует. Счёт и события от этого
    не зависят — только показ. Поле 840 единиц ≈ 40 м: рывок ~8 м/с, пас ~14 м/с, удар ~25 м/с. */
 const SPD = {walk: 45, jog: 95, run: 135, sprint: 170};
+const BALL_AIR = .3;                        // показ мяча верхом: какую долю скорости он теряет в полёте
 const BALL_ROLL = .5;                       // показ паса по газону: какую долю начальной скорости мяч теряет к приёму
 function shownBall() {                      // где мяч на экране (2D и 3D): в пасе по газону — с настоящим торможением, иначе — как в логике
   const on = ball.soT && performance.now() - ball.soT < 60 && !holder;
@@ -3319,6 +3320,12 @@ function updatePlay(now) {
     if ((ball.mode === 'roll' || ball.mode === 'out') && ball.recv && !ball.arc && !ball.cv && k < 1) {
       const es = (k - BALL_ROLL * k * k / 2) / (1 - BALL_ROLL / 2);
       ball.sox = (es - e) * (ball.tx - ball.fx); ball.soy = (es - e) * (ball.ty - ball.fy); ball.soT = now;
+    } else if (ball.mode === 'ease' && ball.arc > 0 && k < 1) {
+      // мяч верхом (навес, длинная передача): по логике он сам разгоняется с нуля и тормозит к концу — в воздухе так не бывает.
+      // На экране летит почти ровно, чуть теряя ход (BALL_AIR); закрутка — та же дуга, но по показанному пути
+      const es = (k - BALL_AIR * k * k / 2) / (1 - BALL_AIR / 2), L = Math.hypot(ball.tx - ball.fx, ball.ty - ball.fy) || 1;
+      const bend = ball.cv ? ball.cv * (Math.sin(Math.PI * es) - Math.sin(Math.PI * e)) : 0;
+      ball.sox = (es - e) * (ball.tx - ball.fx) - (ball.ty - ball.fy) / L * bend; ball.soy = (es - e) * (ball.ty - ball.fy) + (ball.tx - ball.fx) / L * bend; ball.soT = now;
     }
     let kh = ball.pk ? (k < ball.pk ? k / ball.pk * .5 : .5 + (k - ball.pk) / (1 - ball.pk) * .5) : k;   // pk — где верх дуги (штрафной — над стенкой)
     let arcH = ball.arc;
