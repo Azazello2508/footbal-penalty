@@ -1117,6 +1117,11 @@ function showMap() {                                      // карта удар
    команда с мячом катает его пасами в средней зоне, соперник держит строй и прессингует. Счёт и события от этого
    не зависят — только показ. Поле 840 единиц ≈ 40 м: рывок ~8 м/с, пас ~14 м/с, удар ~25 м/с. */
 const SPD = {walk: 45, jog: 95, run: 135, sprint: 170};
+const BALL_ROLL = .5;                       // показ паса по газону: какую долю начальной скорости мяч теряет к приёму
+function shownBall() {                      // где мяч на экране (2D и 3D): в пасе по газону — с настоящим торможением, иначе — как в логике
+  const on = ball.soT && performance.now() - ball.soT < 60 && !holder;
+  return on ? {x: ball.x + ball.sox, y: ball.y + ball.soy} : ball;
+}
 const V_TOP = 190;                         // предел скорости игрока, ед./с (~8,7 м/с), с любыми надбавками
 let holder = null;                     // ключ игрока, у которого мяч в ногах
 let dribbleUntil = 0, restart = null;  // restart — разводка/ввод: {t, until}
@@ -3306,7 +3311,16 @@ function updatePlay(now) {
   } else {
     const k = clamp((now - ball.t0) / ball.d, 0, 1);
     const e = ball.mode === 'out' ? 1 - (1 - k) * (1 - k) : ball.mode === 'roll' ? 1 - (1 - k) ** 3 : ball.mode === 'lin' ? k : ease(k);   // roll — пас в ход: хлёстко, потом катится медленнее
-    ball.x = lerp(ball.fx, ball.tx, e); ball.y = lerp(ball.fy, ball.ty, e); let kh = ball.pk ? (k < ball.pk ? k / ball.pk * .5 : .5 + (k - ball.pk) / (1 - ball.pk) * .5) : k;   // pk — где верх дуги (штрафной — над стенкой)
+    ball.x = lerp(ball.fx, ball.tx, e); ball.y = lerp(ball.fy, ball.ty, e);
+    /* 22.12, слово владельца «мяч непонятно»: пас по газону по логике стартует вдвое-втрое быстрее своей средней скорости (до 37–57 м/с;
+       при малой частоте кадров — прыжок на 3 м за кадр) и сам замирает у ноги. Логику не трогаем (от неё зависят темп пасов и эпизоды бота) —
+       меняем только показ: адресованный мяч на экране катится как настоящий — с ноги на ~1,3 средней скорости, ход теряет плавно
+       (BALL_ROLL — доля потерянной скорости к приёму), в ту же точку и за то же время. shownBall() — где мяч рисовать. */
+    if ((ball.mode === 'roll' || ball.mode === 'out') && ball.recv && !ball.arc && !ball.cv && k < 1) {
+      const es = (k - BALL_ROLL * k * k / 2) / (1 - BALL_ROLL / 2);
+      ball.sox = (es - e) * (ball.tx - ball.fx); ball.soy = (es - e) * (ball.ty - ball.fy); ball.soT = now;
+    }
+    let kh = ball.pk ? (k < ball.pk ? k / ball.pk * .5 : .5 + (k - ball.pk) / (1 - ball.pk) * .5) : k;   // pk — где верх дуги (штрафной — над стенкой)
     let arcH = ball.arc;
     if (ball.bnc) { if (k < .8) kh = k / .8; else { kh = (k - .8) / .2; arcH *= .16; } }   // верховой мяч приземлился и ещё раз подскочил
     ball.h = (ball.h0 || 0) * (1 - e) + arcH * Math.sin(Math.PI * kh) + (ball.hEnd || 0) * e;
@@ -5058,7 +5072,7 @@ function ballShadows(h) {                         // тени мяча — от 
   let first = null;
   for (const sh of set) {
     const len = 3.5 + h * .3 * sh.k, sa = clamp((.4 - h * .0055) * (n > 1 ? .32 : 1) * Math.min(1.2, sh.o), .04, .4);
-    const sx = ball.x + Math.cos(sh.a) * len, sy = ball.y + Math.sin(sh.a) * len;
+    const sb = shownBall(), sx = sb.x + Math.cos(sh.a) * len, sy = sb.y + Math.sin(sh.a) * len;
     g.fillStyle = `rgba(0,0,0,${sa.toFixed(3)})`; g.beginPath(); g.ellipse(sx, sy, Math.max(4, 7.2 * sk) * Math.min(1.6, sh.k), Math.max(2.2, 3.8 * sk), sh.a, 0, 7); g.fill();
     if (!first) first = {x: sx, y: sy};
   }
@@ -5786,7 +5800,7 @@ function plate(p, now, shirt, active, down, kit) {
 /* ---------------- мяч: рисунок из пятиугольников, вращение, след, тень по высоте ---------------- */
 let spin = 0, bprev = null;
 function drawBall() {
-  const h = Math.max(0, ball.h), r = 8 + Math.min(h, 60) * .1, bx = ball.x - Math.sin(cam.r) * h, by = ball.y - Math.cos(cam.r) * h;   // высота — вверх по экрану, высокий мяч крупнее
+  const sb = shownBall(), h = Math.max(0, ball.h), r = 8 + Math.min(h, 60) * .1, bx = sb.x - Math.sin(cam.r) * h, by = sb.y - Math.cos(cam.r) * h;   // высота — вверх по экрану, высокий мяч крупнее
   const sp = bprev ? Math.hypot(bx - bprev.x, by - bprev.y) : 0;
   spin += sp * .09;
   // тень на газоне — там, где мяч над землёй: чем выше мяч, тем она дальше, меньше и бледнее (видно, что он в воздухе)
