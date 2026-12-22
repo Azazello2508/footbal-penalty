@@ -392,7 +392,8 @@ export async function build(C) {
   bshadow.renderOrder = 1; scene.add(bshadow); out.ballShadow = bshadow;   // шаг 5е: ручка
   let bPrev = null; const _ax = V(0, 0, 0), _qb = new THREE.Quaternion();
   out.ball = (now, dt, Rp, bo) => {
-    let x = X3(ball.x), z = Z3(ball.y), y = BR + Math.max(0, ball.h || 0) * HK;
+    const sb = typeof shownBall === 'function' ? shownBall() : ball;   // 22.12: пас по газону на экране катится с настоящим торможением
+    let x = X3(sb.x), z = Z3(sb.y), y = BR + Math.max(0, ball.h || 0) * HK;
     if (bo) { const w = bo.w; x = lerp(x, bo.x, w); z = lerp(z, bo.z, w); y = lerp(y, bo.y, w); }   // у ноги в финте
     ballM.position.set(x, y, z); bshadow.position.set(x, .012, z); bshadow.material.opacity = .35 * clamp(1 - y / 4, .15, 1);
     if (bPrev) { const dx = x - bPrev.x, dz = z - bPrev.z, d = Math.hypot(dx, dz); if (d > 1e-4 && d < 3) { _ax.set(dz, 0, -dx).normalize(); _qb.setFromAxisAngle(_ax, d / BR); ballM.quaternion.premultiply(_qb); } }
