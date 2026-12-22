@@ -197,6 +197,7 @@ function setLoco(f, name, mirror, rate) {
 
 /* ---------------- поза фигуры: смесь записей → кости ---------------- */
 const W_ = {}, _q1 = {}, _t = {};
+const HIP_OFF = .7, HIP_V = 3;   // тело от места игрока: не дальше (м) и не быстрее (м/с)
 let _ql, _qm, _qw, _tmp, _v1, _v2, _v3, _qi;
 function ensureTmp() { if (_ql) return; _ql = _qa(); _qm = _qa(); _qw = _qa(); _tmp = _qa(); _qi = _qa(); _v1 = new T.Vector3(); _v2 = new T.Vector3(); _v3 = new T.Vector3(); }
 function pose(f, samples, actS, actW, upperOnly) {
@@ -236,10 +237,22 @@ function pose(f, samples, actS, actW, upperOnly) {
   };
   for (const s of samples) { hipOf(s, _v3); if (!acc) hp.copy(_v3); else hp.lerp(_v3, s.w / (acc + s.w)); acc += s.w; }
   if (actS && !upperOnly) { hipOf(actS, _v3); if (!acc) hp.copy(_v3); else hp.lerp(_v3, actW); }
+  /* 22.12, слово владельца «игрок улетает куда-то»: замер в браузере (каждый показанный кадр) — в стойке защитника (rohr_defend) и в финте
+     «разворот» таз уезжал от места игрока на 1,3–1,8 м, а в конце удара возвращался за один кадр (до 1,7 м). Один предел на все записи:
+     тело не дальше HIP_OFF от места игрока и смещается не быстрее HIP_V — без скачков, какой бы ни была запись. */
+  { const ox = hp.x - rig.hipsRest.x, oz = hp.z - rig.hipsRest.z, m = Math.hypot(ox, oz), c = m > HIP_OFF ? HIP_OFF / m : 1, tx = ox * c, tz = oz * c;
+    const nowT = performance.now(), gap = (nowT - (f.hoT || 0)) / 1000; f.hoT = nowT;
+    if (f.hoX === undefined || !(gap < .3)) { f.hoX = tx; f.hoZ = tz; }
+    else { const ex = tx - f.hoX, ez = tz - f.hoZ, e = Math.hypot(ex, ez), lim = HIP_V * gap; if (e > lim) { f.hoX += ex / e * lim; f.hoZ += ez / e * lim; } else { f.hoX = tx; f.hoZ = tz; } }
+    hp.x = rig.hipsRest.x + f.hoX; hp.z = rig.hipsRest.z + f.hoZ; }
   const top = B[rig.top]; if (top) top.position.copy(_v2.copy(hp).sub(rig.topPos).applyQuaternion(_qi.copy(rig.topQ).invert()).divideScalar(rig.topScale));
 }
 
 /* ---------------- одна фигура за кадр ---------------- */
+/* 22.12, слово владельца «не должно быть бега спиной и кручения»: замер в браузере — к цели паса фигура доворачивалась до 20 рад/с (1100°/с),
+   лицом к владельцу мяча пятились до 4 м/с. Теперь: к цели удара — не быстрее YAW_KICK, лицом к мячу держатся только шагом (GUARD_V),
+   быстрее BACK_RUN спиной вперёд не бегут — разворачиваются по ходу. */
+const GUARD_V = 2.3, BACK_RUN = 2.3, YAW_KICK = 8;
 function seedPick(f, list, salt) { return list[((f.seed >>> 0) + (salt || 0)) % list.length]; }
 export function animate(C, f, p, F3, now, dt) {
   const an = f.an, K = C.K, gk = !!p.gk;
@@ -251,7 +264,7 @@ export function animate(C, f, p, F3, now, dt) {
   const yS = f.ys !== undefined ? f.ys : f.yaw, mvA = Math.atan2(vx, vz), wrap = x => Math.atan2(Math.sin(x), Math.cos(x));
   let yawWant = 0, guard = false;
   const hp = !isHolder && typeof holder !== 'undefined' && holder && typeof players !== 'undefined' ? players[holder] : null;
-  if (hp && p.t < 2 && hp.t !== p.t && !p.gk && sp < 4 && Math.hypot(hp.x - p.x, hp.y - p.y) * K < 6 && !(an.act && !an.act.fadeOut)) {
+  if (hp && p.t < 2 && hp.t !== p.t && !p.gk && sp < GUARD_V && Math.hypot(hp.x - p.x, hp.y - p.y) * K < 6 && !(an.act && !an.act.fadeOut)) {
     const yb = Math.atan2(hp.x - p.x, hp.y - p.y); yawWant = wrap(yb - yS); guard = true;
   }
   /* этап 5: корпус по ходу удара и при быстром беге спиной (только показ, курс логики не меняем).
@@ -259,13 +272,13 @@ export function animate(C, f, p, F3, now, dt) {
      Пятится быстрее 3,3 м/с (логика пятится до 4,6 м/с — ноги «семенят» назад): разворачивается и бежит лицом по ходу;
      обратно — не раньше чем через 0,7 с и когда медленнее 2,7 м/с или уже не назад. Опекающий владельца мяча — по-прежнему лицом к нему. */
   const back = sp > .5 && Math.abs(wrap(mvA - f.yaw)) > 2.0;
-  if (!an.turnBack && back && sp > 3.3 && !gk && !isHolder && !guard && p.t < 2) { an.turnBack = true; an.turnBackT = now + 700; }
-  else if (an.turnBack && now > an.turnBackT && (sp < 2.7 || Math.abs(wrap(mvA - f.yaw)) < 1.6 || guard)) an.turnBack = false;
+  if (!an.turnBack && back && sp > BACK_RUN && !gk && !isHolder && !guard && p.t < 2) { an.turnBack = true; an.turnBackT = now + 700; }
+  else if (an.turnBack && now > an.turnBackT && (sp < BACK_RUN - .5 || Math.abs(wrap(mvA - f.yaw)) < 1.6 || guard)) an.turnBack = false;
   let yRate = 6, yMax = 7;
-  if (an.kick && now < an.kick.until && an.act && !an.act.fadeOut) { yawWant = wrap(an.kick.dir - yS); yRate = 20; yMax = 20; }
+  if (an.kick && now < an.kick.until && an.act && !an.act.fadeOut) { yawWant = wrap(an.kick.dir - yS); yRate = 12; yMax = YAW_KICK; }
   else if (an.turnBack) { yawWant = wrap(mvA - yS); yMax = 6; }
   an.yawAdd = wrap(an.yawAdd + clamp(wrap(yawWant - an.yawAdd) * Math.min(1, dt * yRate), -yMax * dt, yMax * dt));
-  const th = yS + an.yawAdd, lx = vx * Math.cos(th) - vz * Math.sin(th), lz = vx * Math.sin(th) + vz * Math.cos(th);
+  const th = f.ry !== undefined ? f.ry : yS + an.yawAdd, lx = vx * Math.cos(th) - vz * Math.sin(th), lz = vx * Math.sin(th) + vz * Math.cos(th);
   F_EV.f = f; visualEvents(f, p, an, isHolder, sp, lx, lz, now, K, gk);
   // эпизод: новая поза логики → своя запись
   let pz = F3.pz, down = F3.down;
