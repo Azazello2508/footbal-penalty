@@ -460,8 +460,11 @@ async function start(C, ST, A, EXM) {
   C.P6M = P6M;
   const Z6M = {s: 0, side: 0, fov: 54};                           // wide3: доля подъезда 0…1, к каким воротам (+1 ближние, −1 дальние), угол обзора
   /* врезки на общем плане (только 3D-показ): офсайд — 1,8 с на бокового судью с поднятым флажком; новый файер — 2,4 с на трибуну
-     (если в этот момент нет эпизода у ворот); потом — назад на общий план */
-  const CUT = {until: 0, look: V(0, 0, 0), az: 0, el: .2, dist: 12, offT: 0, flT: 0}; C.CUT = CUT;
+     (если в этот момент нет эпизода у ворот); потом — назад на общий план.
+     23.12 (слово владельца: «слишком много файер показывают на трибунах»): на трибуну камера уходит не чаще раза в FLARE_CUT_GAP
+     (5 минут — примерно раз за тайм) и не во время эпизода от бота: раньше в дерби она уходила от игры каждые 16–30 с */
+  const FLARE_CUT_GAP = 300000;
+  const CUT = {until: 0, look: V(0, 0, 0), az: 0, el: .2, dist: 12, offT: 0, flT: 0, flAt: -1e9}; C.CUT = CUT;
   function cutsTick() {
     if (DR.h > 0) return;                                         // шаг 6п: в облёте врезок нет
     const now = performance.now();                                // часы игры (флажок и файеры ставятся по performance.now)
@@ -471,8 +474,11 @@ async function start(C, ST, A, EXM) {
     }
     const fl = typeof flares !== 'undefined' ? flares.filter(f => !f.bomb) : [], nf = fl.length ? fl[fl.length - 1] : null;
     if (nf && nf.t0 !== CUT.flT && now - nf.t0 > 600 && now - nf.t0 < 1500 && CUT.until < now && Math.abs(ball.y - 420) < 260) {
-      CUT.flT = nf.t0; const q = C.standPos ? C.standPos(nf) : V(0, 4, -30);
-      Object.assign(CUT, {until: now + 2400, az: Math.atan2(-q.z, -q.x), el: .42, dist: 30}); CUT.look.set(q.x * .97, q.y + 1.5, q.z * .97);
+      CUT.flT = nf.t0;
+      if (now - CUT.flAt > FLARE_CUT_GAP && !(typeof step !== 'undefined' && step)) {
+        CUT.flAt = now; const q = C.standPos ? C.standPos(nf) : V(0, 4, -30);
+        Object.assign(CUT, {until: now + 2400, az: Math.atan2(-q.z, -q.x), el: .42, dist: 30}); CUT.look.set(q.x * .97, q.y + 1.5, q.z * .97);
+      }
     }
   }
   const eventClose = () => (typeof shotCam !== 'undefined' && shotCam && performance.now() < shotCam.until && (typeof shotCam.z === 'function' ? shotCam.z(performance.now()) : shotCam.z) >= 1.8 && !shotCam.stands) || !!replay
@@ -896,14 +902,17 @@ async function start(C, ST, A, EXM) {
      Логика и движения (f.yaw) не меняются — сглажен только показ. ?yaw6p=0 — как было. */
   const YAW6P = Q.get('yaw6p') !== '0';
   const YAW_TOP = 8.5;   // рад/с ≈ 490°/с
+  const YAW_SM = 8;      // доворот показа к курсу логики, рад/с (логика сама не быстрее 7)
   function yawSm(f, tgt, dt, now, rp) {
     if (!YAW6P) return tgt;
     const jump = f.ysX === undefined || Math.hypot(f.x - f.ysX, f.z - f.ysZ) > 1.5 || now - f.ysT > 300 || rp !== f.ysRp;
     f.ysX = f.x; f.ysZ = f.z; f.ysT = now; f.ysRp = rp;
     f.ysJ = jump;
     if (jump) return f.ys = tgt;
-    const d = Math.atan2(Math.sin(tgt - f.ys), Math.cos(tgt - f.ys)), lim = 5.6 * dt;   // 5,6 рад/с ≈ 320°/с
-    return f.ys += clamp(d * (1 - Math.exp(-dt * 14)), -lim, lim);
+    // 23.12: курс логики уже по-человечески плавный (BODY.spin, 7 рад/с), а показ отставал от него (5,6 рад/с и запаздывание ~0,07 с): логика
+    // считала, что корпус уже по ходу, и разгоняла игрока — фигура полсекунды ехала боком или спиной. Теперь показ успевает за логикой
+    const d = Math.atan2(Math.sin(tgt - f.ys), Math.cos(tgt - f.ys)), lim = YAW_SM * dt;
+    return f.ys += clamp(d * (1 - Math.exp(-dt * 26)), -lim, lim);
   }
   // «прикол» с бутылкой тренера: одна маленькая сетка, видна только во время сценки
   const GAG = Q.get('gag') !== '0';
@@ -1042,6 +1051,7 @@ async function start(C, ST, A, EXM) {
       // шаг 6к: облегчённое качество — поза через кадр на любом плане; фигура вне кадра — раз в 4 кадра (её не видно, стопы и касания не нужны)
       const fr_ = (STAT.frames || 0) + (f.seed & 3), skipA = f.off && !F3.active && Q.get('q6k') !== '0' ? fr_ % 4 !== 0 : (C.wideCam || (Qt.tier < 2 && Q.get('q6k') !== '0')) && Qt.lowCpu !== false && fr_ % 2 !== 0;
       if (!skipA) { A.animate(C, f, p, F3, now, f.adt); f.adt = 0; }
+      f.posed = !skipA;                                         // поза в этом кадре посчитана заново (на общем плане — через кадр)
       if (f.rimU) { const kk = kitOf(f.t), c = f.gk ? kk.gk.c1 : kk.c1, n = parseInt(c.slice(1), 16), lum = ((n >> 16) * .299 + ((n >> 8) & 255) * .587 + (n & 255) * .114) / 255;
         const wantA = (C.wideCam ? .34 : .16) * (lum < .25 ? 1.3 : .7); f.rimU.value.set(lum < .25 ? .85 : 1, lum < .25 ? .9 : 1, 1, lerp(f.rimU.value.w, wantA, Math.min(1, dt * 3))); }
       f.root.position.set(f.x, 0, f.z);
@@ -1054,17 +1064,21 @@ async function start(C, ST, A, EXM) {
         f.ly = h && l && r ? [(l.x + r.x) / 2 - f.x, (l.z + r.z) / 2 - f.z, h.x - f.x, h.z - f.z] : null; } else f.ly = null;
       if (f.tuck && TOUCH_ON) for (const s of ['l', 'r']) {   // шаг 6д: рука, задевшая соседа, плавно прижимается к телу (поза покоя модели) и отпускается
         const w = f.tuck[s] || 0; if (w < .01) continue; const S_ = s === 'l' ? 'Left' : 'Right';
-        for (const bn of [S_ + 'Arm', S_ + 'ForeArm']) if (f.bones[bn]) f.bones[bn].quaternion.slerp(f.rig.bindLocal[bn], Math.min(.85, w));
+        if (f.posed) for (const bn of [S_ + 'Arm', S_ + 'ForeArm']) if (f.bones[bn]) f.bones[bn].quaternion.slerp(f.rig.bindLocal[bn], Math.min(.85, w));   // только на свежую позу (иначе прижимается дважды)
         f.tuck[s] = w * Math.exp(-dt * 2.5); f.bodyAt = -1; }
       { const a = f.an.act, free = !a || a.fadeOut || a.upper === 'moving' || a.loop && /idle/.test(a.name);   // взгляд на мяч
         f.an.lookW = lerp(f.an.lookW || 0, free && !F3.down ? 1 : 0, Math.min(1, dt * 5));
-        if ((Qt.tier > 1 || STAT.frames % 2 === 0) && !(f.off && Q.get('q6k') !== '0')) {
+        /* 23.12 (слово владельца: «неестественные движения»): на общем плане поза считается через кадр, а взгляд доворачивал голову каждый кадр —
+           на старую позу второй раз. Замер в браузере: голова дёргалась туда-обратно в 67 % кадров (в среднем на 45°), вывернута дальше 72° — 23 %.
+           Теперь взгляд накладывается только на свежую позу. */
+        if (f.posed && !(f.off && Q.get('q6k') !== '0')) {
           // осматривается (16.12): кто далеко от мяча — раз в 2–4 с на полсекунды поворачивает голову в сторону, потом снова на мяч; у каждого свой ритм
           const far = f.t < 2 && !f.gk && Math.hypot(X3(ball.x) - f.x, Z3(ball.y) - f.z) > 7, per = 2100 + (f.seed >>> 3) % 1700, ph = (now + (f.seed >>> 5) % 4000) % per;
-          f.an.scan = lerp(f.an.scan || 0, far && free && !F3.down && ph < 620 ? (Math.floor((now + (f.seed >>> 5) % 4000) / per) % 2 ? 1 : -1) : 0, Math.min(1, dt * 9));
+          const ldt = f.lkT !== undefined && now >= f.lkT && now - f.lkT < 200 ? (now - f.lkT) / 1000 : dt; f.lkT = now;   // взгляд считается не каждый кадр — по прошедшему времени
+          f.an.scan = lerp(f.an.scan || 0, far && free && !F3.down && ph < 620 ? (Math.floor((now + (f.seed >>> 5) % 4000) / per) % 2 ? 1 : -1) : 0, Math.min(1, ldt * 9));
           let tx = X3(ball.x), tz = Z3(ball.y); const s = f.an.scan * .95;
           if (Math.abs(s) > .02) { const dx = tx - f.x, dz = tz - f.z; tx = f.x + dx * Math.cos(s) - dz * Math.sin(s); tz = f.z + dx * Math.sin(s) + dz * Math.cos(s); }
-          A.lookAt(C, f, tx, tz, f.an.lookW); } }
+          A.lookAt(C, f, tx, tz, f.an.lookW, now); } }
       placeTags(f, p, now, F3.down, F3.active);
       if (F3.active) ringAt(ri++, f.x, f.z, 0xfacc15, 1 + Math.sin(now / 120) * .08);
       else if (p.fresh) ringAt(ri++, f.x, f.z, 0x22c55e, .95 + Math.sin(now / 150) * .1);
