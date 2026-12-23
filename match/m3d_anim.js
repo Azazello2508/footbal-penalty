@@ -562,6 +562,7 @@ export function animate(C, f, p, F3, now, dt) {
       a.upK = a.upK === undefined ? upT : a.upK + clamp(upT - a.upK, -dt / .3, dt / .3);
       lowK = 1 - sm(a.upK); }
   }
+  an.legAct = actS ? actW * lowK : 0;        // доля эпизода в ногах: пока она мала, стопы на газоне держит замок (footIK в m3d.js)
   pose(f, L, actS, actW, lowK);
 }
 const sm = x => { x = clamp(x, 0, 1); return x * x * (3 - 2 * x); };
