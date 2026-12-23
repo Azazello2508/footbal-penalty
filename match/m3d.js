@@ -858,16 +858,144 @@ async function start(C, ST, A, EXM) {
   }
   /* ---------------- шаг 6г: стопы — без проваливания и скольжения ----------------
      1) носок ниже 2,5 см над газоном (поза с согнутыми коленями опускает модель) — фигура приподнимается;
-     2) «замок» опорной стопы: носок у газона два кадра подряд и сдвинулся — корень сдвигается обратно на 80 % сдвига;
-        эта добавка (≤ 0,25 м) плавно гаснет (4/с), так что фигура остаётся у точки логики. ?footlock=0 — без замка (замер «до»). */
+     2) замок опорной стопы (этап 17) — footIK ниже. ?footlock=0 — без подъёма и замка (замер «до»). */
   const FL_ON = Q.get('footlock') !== '0';
-  function footLock(f, dt) {
+  /* этап 17 (23.12, слово владельца «неестественные движения»): опорная стопа ехала по траве. Замер в браузере на настоящем матче: носок,
+     стоящий на газоне, двигался в среднем 66 см/с (шагом — 65–86, трусцой — 108, стоя — 25: фигура поворачивается и смещается, а стопы
+     едут вместе с ней). Ровный шаг одной записью почти не едет (16 см/с) — едет при разгоне, торможении, повороте, смене и смеси записей:
+     частными поправками это не убрать. Общий приём больших футбольных игр — замок стопы: носок, вставший на газон, остаётся в этой точке
+     и смотрит туда же, пока запись сама не поднимет ногу; бедро и голень довёрнуты так, чтобы стопа стояла на месте (в плоскости сгиба
+     колена из записи; у прямой ноги колено смотрит туда же, куда носок), а если ноги не хватает — таз чуть опускается (FIK.drop).
+     «Встал на газон» — носок у газона (FIK.yOn / yOff) и в записи уже не несётся вперёд (FIK.vOn: не быстрее a + b·ход игрока; без этого
+     замок ловил ногу посреди переноса — носок на бегу проходит у самой травы — и нога дёргалась; а медленное скольжение у газона —
+     не перенос, его замок держит). Не удержать (дальше FIK.dMax стоя
+     и FIK.dGo на ходу, нога не достаёт, стопа довёрнута больше FIK.twist) — нога переступает: короткий шаг с подъёмом (FIK.step с,
+     до FIK.stepH), по одной ноге за раз; остановился, а ноги врозь — приставляет ногу (FIK.dRest, FIK.tRest). Эпизод во весь рост
+     (удар, подкат, падение) ведёт ноги сам — замок отпущен (FIK.act). На общем плане поза считается через кадр — замок считается каждый
+     кадр от позы «как в записи» (ik.q).
+     Подъём фигуры. Ноги моделей сантиметров на пять длиннее, чем у манекена записей, поэтому фигуру приподнимают, чтобы носок не тонул.
+     Раньше подъём считался в каждом кадре заново — по нижнему носку: в опоре фигура поднималась, а в полёте (трусца, бег — обе ноги
+     в воздухе) опускалась обратно, и нога перед постановкой 0,1 с скользила носком по самой траве (30–40 см за шаг), а качание таза
+     из записи пропадало. Теперь подъём — медленная величина (растёт не быстрее FIK.liftUp, спадает FIK.liftDn): нога приходит на газон
+     сверху, как в записи; стопу, которая всё же оказалась ниже газона, поднимает сама нога (k.gy). «Встал на газон» считается и по
+     голеностопу (FIK.hOn / hOff): шагом нога приходит на пятку, носок ещё поднят.
+     Только показ. ?footik=0 — выключить (и замок, и медленный подъём). */
+  const FIK = {on: FL_ON && Q.get('footik') !== '0', yOn: .037, yOff: .056, vOn: [1, .4], vOff: [1.6, .8], vGo: .7, dMax: .28, dGo: .4, dHard: .5, dRest: .12, tRest: .3,
+    twist: .6, yaw: .8, rel: .14, step: .17, stepH: .05, reach: .985, fold: .4, drop: .07, dropIn: .05, dropOut: .15, act: .12, hOn: .04, hOff: .055, liftUp: .25, liftDn: .04};
+  const IKB = ['LeftUpLeg', 'LeftLeg', 'LeftFoot', 'RightUpLeg', 'RightLeg', 'RightFoot'];
+  const _iv = [], _iq = [], _io = V(0, 0, 0), _iy = V(0, 1, 0); let _ish = 0;                       // _io — на сколько сдвинулся носок, _ish — на сколько нога не дотянулась (м)
+  for (let i = 0; i < 14; i++) _iv.push(V(0, 0, 0)); for (let i = 0; i < 8; i++) _iq.push(new THREE.Quaternion());
+  const ikFoot = () => ({on: false, px: 0, pz: 0, hp: 0, hpOk: false, dx: 0, dy: 0, dz: 0, yo: 0, rx: 0, rz: 0, ryo: 0, rel: 1, forced: false, rh: 0, ax: 0, az: 0, rvx: 0, rvz: 0, short: 0, calm: 0, why: 0, gy: 0});
+  const ikDrop = (k, forced, d) => { k.on = false; k.rel = 0; k.rx = k.dx; k.rz = k.dz; k.ryo = k.yo; k.forced = forced; k.calm = 0;
+    k.rh = forced ? FIK.stepH * clamp(Math.max(d / .15, Math.abs(k.yo) / FIK.twist), .3, 1) : 0; };
+  /* нога i (0 — левая) ставит носок в точку «носок записи + сдвиг k.dx/dy/dz», стопа довёрнута на k.yo вокруг вертикали; drop — на сколько
+     опущен таз. probe — только посчитать, на сколько опустить таз, чтобы нога достала. После решения: _io, _ish, колено — _iv[10], голеностоп — _iv[11] */
+  function legIK(f, i, k, drop, probe) {
+    const B = f.bones, S = i ? 'Right' : 'Left', up = B[S + 'UpLeg'], lo = B[S + 'Leg'], ft = B[S + 'Foot'];
+    const H = _iv[0].setFromMatrixPosition(up.matrixWorld), K = _iv[1].setFromMatrixPosition(lo.matrixWorld), A = _iv[2].setFromMatrixPosition(ft.matrixWorld);
+    const t = _iv[3].setFromMatrixPosition(B[S + 'ToeBase'].matrixWorld).sub(A);                                   // стопа: от голеностопа к носку
+    const a = H.distanceTo(K), b = K.distanceTo(A), ha = _iv[4].subVectors(A, H), c0 = ha.length(); _ish = 0; _io.set(0, 0, 0);
+    if (a < 1e-3 || b < 1e-3 || c0 < 1e-3) return 0;
+    const cs = Math.cos(k.yo), sn = Math.sin(k.yo), tx = t.x * cs + t.z * sn, tz = -t.x * sn + t.z * cs;            // стопа, довёрнутая на k.yo
+    const T = _iv[5].set(A.x + k.dx + t.x - tx, A.y + k.dy + k.gy + drop, A.z + k.dz + t.z - tz), cMax = Math.max((a + b) * FIK.reach, Math.min(c0, a + b - 1e-4));
+    const ht = _iv[6].subVectors(T, H); let c1 = ht.length();
+    if (probe) { const hz = Math.hypot(ht.x, ht.z); return hz >= cMax ? FIK.drop : clamp(H.y - T.y - Math.sqrt(cMax * cMax - hz * hz), 0, FIK.drop); }
+    if (c1 > cMax) {                                         // не дотянуться и с опущенным тазом: стопа остаётся на своей высоте, по газону — насколько хватает ноги
+      const v = T.y - H.y, hz = Math.hypot(ht.x, ht.z), r = Math.sqrt(Math.max(0, cMax * cMax - v * v));
+      if (hz > 1e-4 && r < hz) { _ish = hz - r; T.x = H.x + ht.x * r / hz; T.z = H.z + ht.z * r / hz; ht.subVectors(T, H); c1 = ht.length(); }
+    }
+    if (c1 < 1e-3) return 0;
+    const cc = clamp(c1, (a + b) * FIK.fold, cMax);
+    ha.multiplyScalar(1 / c0); ht.multiplyScalar(1 / c1);
+    const hk = _iv[7].subVectors(K, H), pole = _iv[8].copy(hk).addScaledVector(ha, -hk.dot(ha)), pl = pole.length();
+    if (pl < .05) {                                          // нога почти прямая — плоскости сгиба в записи нет: колено туда же, куда носок
+      const fw = _iv[9].set(t.x, 0, t.z); if (fw.lengthSq() < 1e-4) fw.set(Math.sin(f.ry || 0), 0, Math.cos(f.ry || 0));
+      fw.addScaledVector(ha, -fw.dot(ha)); if (fw.lengthSq() > 1e-6) pole.addScaledVector(fw.normalize(), .05 - pl);
+    }
+    if (pole.lengthSq() < 1e-8) return 0;
+    pole.normalize().applyQuaternion(_iq[0].setFromUnitVectors(ha, ht));
+    const x = (a * a - b * b + cc * cc) / (2 * cc), h = Math.sqrt(Math.max(0, a * a - x * x));
+    const Kn = _iv[10].copy(H).addScaledVector(ht, x).addScaledVector(pole, h), An = _iv[11].copy(H).addScaledVector(ht, cc);
+    const d1 = _iq[1].setFromUnitVectors(hk.normalize(), _iv[12].subVectors(Kn, H).normalize());                                              // бедро — к новому колену
+    const d2 = _iq[2].setFromUnitVectors(_iv[13].subVectors(A, K).normalize().applyQuaternion(d1), _iv[12].subVectors(An, Kn).normalize());   // голень — к новой стопе
+    up.parent.matrixWorld.decompose(_iv[12], _iq[3], _iv[13]); up.matrixWorld.decompose(_iv[12], _iq[4], _iv[13]);
+    lo.matrixWorld.decompose(_iv[12], _iq[5], _iv[13]); ft.matrixWorld.decompose(_iv[12], _iq[6], _iv[13]);
+    const nu = _iq[4].premultiply(d1), nl = _iq[5].premultiply(d1).premultiply(d2);                                                           // бедро и голень в мире
+    up.quaternion.copy(_iq[3].invert()).multiply(nu);
+    lo.quaternion.copy(_iq[7].copy(nu).invert()).multiply(nl);
+    if (k.yo) _iq[6].premultiply(_iq[0].setFromAxisAngle(_iy, k.yo));
+    ft.quaternion.copy(_iq[7].copy(nl).invert()).multiply(_iq[6]);                                                                            // стопа смотрит как в записи (плюс доворот k.yo)
+    _io.set(An.x + tx - A.x - t.x, An.y - A.y - drop, An.z + tz - A.z - t.z);
+    return 1;
+  }
+  function footIK(f, ik, dt, lt, rt, lift) {
+    const free = !f.down3 && ((f.an && f.an.legAct) || 0) < FIK.act, yw = f.root.rotation.y, cy = Math.cos(yw), sy = Math.sin(yw), idt = 1 / Math.max(dt, .004);
+    const jump = ik.reset || f.ysJ || Math.hypot(f.x - ik.x, f.z - ik.z) > .8;            // склейка, повтор, вернулась в кадр
+    if (jump) { for (const k of [ik.L, ik.R]) Object.assign(k, {on: false, rel: 1, dx: 0, dy: 0, dz: 0, yo: 0, gy: 0, forced: false, short: 0, calm: 0}); ik.vx = ik.vz = ik.pdt = ik.drop = 0; ik.reset = false; }
+    else { ik.vx = lerp(ik.vx, (f.x - ik.x) * idt, .4); ik.vz = lerp(ik.vz, (f.z - ik.z) * idt, .4); }   // ход фигуры, м/с
+    ik.x = f.x; ik.z = f.z; ik.pdt += dt;
+    const vb = Math.hypot(ik.vx, ik.vz), ipd = 1 / Math.max(ik.pdt, .004), go = vb > FIK.vGo;
+    for (let i = 0; i < 2; i++) {
+      const k = i ? ik.R : ik.L, o = i ? ik.L : ik.R, toe = i ? rt : lt, fb = f.bones[i ? 'RightFoot' : 'LeftFoot'].matrixWorld.elements;
+      // носок в записи: скорость по газону = ход фигуры + ход носка относительно фигуры в её осях (поворот на месте — не ход); по свежим позам
+      const rx = toe.x - f.x, rz = toe.z - f.z, lx = rx * cy - rz * sy, lz = rx * sy + rz * cy;
+      if (jump) { k.rvx = k.rvz = 0; k.ax = lx; k.az = lz; }
+      else if (f.posed) { k.rvx = (lx - k.ax) * ipd; k.rvz = (lz - k.az) * ipd; k.ax = lx; k.az = lz; }
+      const va = Math.hypot(k.rvx * cy + k.rvz * sy + ik.vx, -k.rvx * sy + k.rvz * cy + ik.vz);
+      const stand = (toe.y < (k.on ? FIK.yOff : FIK.yOn) || fb[13] + lift < ik.ank + (k.on ? FIK.hOff : FIK.hOn)) && va < (k.on ? FIK.vOff[0] + FIK.vOff[1] * vb : FIK.vOn[0] + FIK.vOn[1] * vb);
+      const hx = toe.x - fb[12], hz = toe.z - fb[14], hd = hx * hx + hz * hz > 9e-4 ? Math.atan2(hx, hz) : null;      // куда смотрит стопа в записи
+      if (k.on) {
+        k.dx = k.px - toe.x; k.dz = k.pz - toe.z;
+        if (hd !== null) { if (!k.hpOk) { k.hp = hd + k.yo; k.hpOk = true; }
+          const w = Math.atan2(Math.sin(k.hp - hd), Math.cos(k.hp - hd)); k.yo = clamp(w, -FIK.yaw, FIK.yaw); if (k.yo !== w) k.hp = hd + k.yo; }
+        const d = Math.hypot(k.dx, k.dz);
+        k.calm = vb < .25 && d > FIK.dRest ? k.calm + dt : 0;
+        if (!free || !stand) ikDrop(k, false, d);                                           // запись подняла ногу (или ноги ведёт эпизод)
+        else { const why = d > (go ? FIK.dGo : FIK.dMax) ? 1 : k.short > .03 ? 2 : !go && Math.abs(k.yo) > FIK.twist ? 3 : k.calm > FIK.tRest ? 4 : 0;
+          if (why && (d > FIK.dHard || !(!o.on && o.forced && o.rel < 1))) { ikDrop(k, true, d); k.why = why; } }   // не удержать — переступает (по одной ноге за раз)
+      }
+      if (!k.on) {
+        if (k.rel < 1) { k.rel = Math.min(1, k.rel + dt / (k.forced ? FIK.step : FIK.rel)); const e = 1 - k.rel * k.rel * (3 - 2 * k.rel);
+          k.dx = k.rx * e; k.dz = k.rz * e; k.yo = k.ryo * e; k.dy = k.forced ? Math.sin(Math.PI * k.rel) * k.rh : 0; }
+        else { k.dx = k.dy = k.dz = k.yo = 0; k.forced = false; }
+        if (free && stand && !(k.forced && k.rel < 1)) { k.on = true; k.forced = false; k.px = toe.x + k.dx; k.pz = toe.z + k.dz; k.hpOk = hd !== null; if (k.hpOk) k.hp = hd + k.yo; k.dy = 0; k.calm = 0; }
+      }
+      k.gy = Math.max(0, .025 - toe.y - k.dy);                 // стопа не ниже газона
+      if (f.posed) k.short = 0;
+    }
+    if (f.posed) ik.pdt = 0;
+    let need = 0;                                            // таз: на сколько опустить, чтобы ноги достали до своих точек
+    for (let i = 0; i < 2; i++) { const k = i ? ik.R : ik.L; if (k.on || k.rel < 1 || k.gy > .002) need = Math.max(need, legIK(f, i, k, 0, true)); }
+    ik.drop += (need - ik.drop) * (1 - Math.exp(-dt / (need > ik.drop ? FIK.dropIn : FIK.dropOut))); if (ik.drop < .001 && !need) ik.drop = 0;
+    const B_ = f.body, dp = ik.drop;
+    for (let i = 0; i < 2; i++) {
+      const k = i ? ik.R : ik.L, toe = i ? rt : lt;
+      if (!dp && Math.abs(k.dx) + Math.abs(k.dy + k.gy) + Math.abs(k.dz) < .002 && Math.abs(k.yo) < .01) continue;
+      if (!legIK(f, i, k, dp, false)) continue;
+      toe.add(_io);
+      if (f.posed) { k.short = _ish; if (k.on && _ish > 0) { k.px = toe.x; k.pz = toe.z; } }   // нога не достала — точка замка там, где стопа на самом деле (решает свежая поза)
+      if (B_.ll && B_.rl) { (i ? B_.rl : B_.ll).copy(_iv[10]).y -= dp; (i ? B_.rf : B_.lf).copy(_iv[11]).y -= dp; }
+    }
+    if (dp) { f.root.position.y -= dp; for (const n of ['h', 'n', 'hd', 'lh', 'rh', 'lu', 'ru']) if (B_[n]) B_[n].y -= dp; }
+  }
+  function footLock(f, dt, now) {
     if (f.t > 1 || f.bench || f.staff || !f.bones.LeftToeBase || (!FL_ON && !STATQ)) return;
+    if (FIK.on && f.ik === undefined) f.ik = IKB.every(n => f.bones[n]) && f.bones.RightToeBase && f.bones.LeftUpLeg.parent
+      ? {q: IKB.map(() => new THREE.Quaternion()), has: false, reset: true, t: -1e9, x: f.x, z: f.z, vx: 0, vz: 0, pdt: 0, drop: 0, lift: 0, L: ikFoot(), R: ikFoot(),
+        ank: .025 + clamp((f.rig.bindPos.LeftFoot.y - f.rig.bindPos.LeftToeBase.y) * f.root.getWorldScale(_iv[0]).y, .05, .13)} : null;   // голеностоп, когда стопа стоит на газоне
+    const ik = FIK.on ? f.ik : null;
+    if (ik) {                                                // ноги «как в записи»: свежая поза — запомнить, старая (поза через кадр) — вернуть и поставить стопы заново
+      if (now - ik.t > 250 || now < ik.t) { ik.has = false; ik.reset = true; } ik.t = now;
+      if (f.posed) { for (let i = 0; i < 6; i++) ik.q[i].copy(f.bones[IKB[i]].quaternion); ik.has = true; }
+      else if (ik.has) for (let i = 0; i < 6; i++) f.bones[IKB[i]].quaternion.copy(ik.q[i]);
+    }
     f.lkx = (f.lkx || 0) * Math.exp(-dt * 4); f.lkz = (f.lkz || 0) * Math.exp(-dt * 4);
     f.root.position.x += f.lkx; f.root.position.z += f.lkz;
     f.bodyAt = -1; const B_ = bodyOf(f), lt = B_.lt, rt = B_.rt; if (!lt || !rt) return;
-    const lo = Math.min(lt.y, rt.y), lift = FL_ON && lo < .025 ? .025 - lo : 0;
+    const lo = Math.min(lt.y, rt.y), need = FL_ON && lo < .025 ? .025 - lo : 0;
+    const lift = !ik ? need : ik.lift = ik.reset ? need : need > ik.lift ? Math.min(need, ik.lift + FIK.liftUp * dt) : Math.max(need, ik.lift - (f.down3 ? .4 : FIK.liftDn) * dt);
     f.root.position.y = lift; lt.y += lift; rt.y += lift;
+    if (ik && ik.has) footIK(f, ik, dt, lt, rt, lift);
     let mx = 0, mz = 0, n = 0;
     for (const [s, p] of [['lt', lt], ['rt', rt]]) {
       const prev = f['_' + s];
@@ -1059,7 +1187,7 @@ async function start(C, ST, A, EXM) {
         if (f.ry === undefined || f.ysJ || !YAW6P) f.ry = tg; else f.ry += clamp(Math.atan2(Math.sin(tg - f.ry), Math.cos(tg - f.ry)), -YAW_TOP * dt, YAW_TOP * dt);
         f.root.rotation.y = f.ry; }
       f.root.visible = true;
-      if (!f.off || Q.get('q6k') === '0') footLock(f, dt);     // шаг 6к: вне кадра — не нужно; шаг 6г: стопы не тонут в газоне и не едут по нему
+      if (!f.off || Q.get('q6k') === '0') footLock(f, dt, now);     // шаг 6к: вне кадра — не нужно; шаг 6г: стопы не тонут в газоне и не едут по нему
       if (SEP6K && f.down3 && !f.off) { f.root.updateMatrixWorld(true); const h = wp(f, 'Head'), l = wp(f, 'LeftToeBase'), r = wp(f, 'RightToeBase');   // шаг 6к: тело лежащего — для разведения
         f.ly = h && l && r ? [(l.x + r.x) / 2 - f.x, (l.z + r.z) / 2 - f.z, h.x - f.x, h.z - f.z] : null; } else f.ly = null;
       if (f.tuck && TOUCH_ON) for (const s of ['l', 'r']) {   // шаг 6д: рука, задевшая соседа, плавно прижимается к телу (поза покоя модели) и отпускается
