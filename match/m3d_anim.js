@@ -414,9 +414,40 @@ const SNAP_MS = 160, SNAP_KICK = 80;
 function snapPose(f, ms) {
   if (!f.rig || !f.bones) return; ensureTmp();
   const an = f.an, B = f.bones, S = an.snap || (an.snap = {q: {}, p: null});
-  for (const k of f.rig.order) { const b = B[k]; if (!b || k === 'Head' || k === 'Neck') continue; (S.q[k] || (S.q[k] = _qa())).copy(b.quaternion); }
+  const L = an.lnHas && an.lnQ;                // наклон корпуса (lean) в снимок не идёт: он накладывается поверх позы каждый кадр заново
+  for (const k of f.rig.order) { const b = B[k]; if (!b || k === 'Head' || k === 'Neck') continue; (S.q[k] || (S.q[k] = _qa())).copy(L && L[k] || b.quaternion); }
   const top = B[f.rig.top]; if (top) (S.p || (S.p = new T.Vector3())).copy(top.position);
   S.t0 = performance.now(); S.ms = ms;
+}
+
+/* ---------------- наклон корпуса по ускорению ----------------
+   Этап 18 (23.12, слово владельца «движение как у настоящих», образец — добавочный наклон по ускорению в больших играх): фигура бежала
+   «столбиком» — корпус стоял так, как в записи ровного бега, как бы игрок ни разгонялся, тормозил и поворачивал. Теперь корпус подаётся
+   туда, куда игрок ускоряется: набирает ход — вперёд (до LEAN.fwd), тормозит — назад (LEAN.back), меняет направление — внутрь поворота
+   (LEAN.side). Ускорение — по сглаженной скорости игрока (LEAN.tau), наклон — поворот костей корпуса вокруг горизонтальной оси поперёк
+   ускорения; ноги ведут запись и замок стопы. Шагом почти не наклоняются (LEAN.v0…v1 м/с), эпизод во весь рост (удар, подкат, падение)
+   ведёт корпус сам. Только показ. ?lean=0 — выключить. */
+const LEAN = {on: new URLSearchParams(location.search).get('lean') !== '0', k: .028, fwd: .2, back: .13, side: .17, tau: .16, v0: .9, v1: 1.8, out: .1, sv0: 2.6, sk: .022, smax: .09,
+  mul: +new URLSearchParams(location.search).get('lean') || 1, parts: [['Spine', .45], ['Spine1', .3], ['Spine2', .25]]};
+const _ln = {q: null, a: null, b: null, ax: null};
+function lean(f, th, sp, act, down, dt) {
+  const an = f.an, B = f.bones; an.lnHas = false; if (!B.Spine) return;
+  if (!_ln.q) { _ln.q = new T.Quaternion(); _ln.a = new T.Quaternion(); _ln.b = new T.Quaternion(); _ln.ax = new T.Vector3(); }
+  const w = down ? 0 : clamp((sp - LEAN.v0) / LEAN.v1, 0, 1) * (1 - clamp(act * 2, 0, 1));
+  const sF = Math.sin(th), cF = Math.cos(th), aF = (an.ax || 0) * sF + (an.az || 0) * cF, aS = (an.ax || 0) * cF - (an.az || 0) * sF;   // вдоль корпуса и поперёк
+  const vF = (an.wvx || 0) * sF + (an.wvz || 0) * cF, run = clamp((vF - LEAN.sv0) * LEAN.sk, 0, LEAN.smax);     // на бегу корпус и так подан вперёд — тем больше, чем быстрее
+  const k = 1 - Math.exp(-dt / LEAN.out);
+  an.lnF = (an.lnF || 0) + (clamp(aF * LEAN.k + run, -LEAN.back, LEAN.fwd) * w - (an.lnF || 0)) * k;
+  an.lnS = (an.lnS || 0) + (clamp(aS * LEAN.k, -LEAN.side, LEAN.side) * w - (an.lnS || 0)) * k;
+  const lx = (sF * an.lnF + cF * an.lnS) * LEAN.mul, lz = (cF * an.lnF - sF * an.lnS) * LEAN.mul, m = Math.hypot(lx, lz);
+  if (m < .008) return;
+  _ln.ax.set(lz / m, 0, -lx / m);                             // ось поперёк наклона: «верх» идёт в сторону (lx, lz)
+  an.lnHas = true; const Q0 = an.lnQ || (an.lnQ = {});
+  for (const [n, part] of LEAN.parts) { const b = B[n]; if (!b) continue;
+    (Q0[n] || (Q0[n] = new T.Quaternion())).copy(b.quaternion);   // поза до наклона — для снимка (snapPose)
+    _ln.q.setFromAxisAngle(_ln.ax, m * part);
+    b.getWorldQuaternion(_ln.a); _ln.a.premultiply(_ln.q);
+    b.parent.getWorldQuaternion(_ln.b); b.quaternion.copy(_ln.b.invert().multiply(_ln.a)); }
 }
 
 /* ---------------- одна фигура за кадр ---------------- */
@@ -483,6 +514,9 @@ export function animate(C, f, p, F3, now, dt) {
   const ks = an.wvx === undefined ? 1 : 1 - Math.exp(-dt / .12);
   an.wvx = an.wvx === undefined ? vx : an.wvx + (vx - an.wvx) * ks; an.wvz = an.wvz === undefined ? vz : an.wvz + (vz - an.wvz) * ks;
   an.svx = an.wvx * Math.cos(th) - an.wvz * Math.sin(th); an.svz = an.wvx * Math.sin(th) + an.wvz * Math.cos(th);
+  { const fresh = an.lvx !== undefined && dt > 0 && dt < .25, kA = fresh ? 1 - Math.exp(-dt / LEAN.tau) : 1;      // этап 18: ускорение игрока, м/с² (для наклона корпуса)
+    const ax = fresh ? clamp((an.wvx - an.lvx) / dt, -12, 12) : 0, az = fresh ? clamp((an.wvz - an.lvz) / dt, -12, 12) : 0;
+    an.lvx = an.wvx; an.lvz = an.wvz; an.ax = (an.ax || 0) + (ax - (an.ax || 0)) * kA; an.az = (an.az || 0) + (az - (an.az || 0)) * kA; }
   const ssp = Math.hypot(an.svx, an.svz);
   an.moving = an.moving ? ssp > .24 || sp > .45 : sp > .45 && ssp > .32;
   if (an.moving) {
@@ -564,6 +598,7 @@ export function animate(C, f, p, F3, now, dt) {
   }
   an.legAct = actS ? actW * lowK : 0;        // доля эпизода в ногах: пока она мала, стопы на газоне держит замок (footIK в m3d.js)
   pose(f, L, actS, actW, lowK);
+  if (LEAN.on && p.t < 2) lean(f, th, sp, actS && !(an.act && an.act.upper === true) ? actW : 0, !!down, dt);   // жест и эпизод ведут корпус сами
 }
 const sm = x => { x = clamp(x, 0, 1); return x * x * (3 - 2 * x); };
 const KICK_IN = .1;                         // удар без упора: сколько секунд записи до касания нога проходит за 0,06 с
