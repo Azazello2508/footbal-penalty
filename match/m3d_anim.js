@@ -24,6 +24,48 @@ let T = null, MV = null;
 const RATE_OLD = new URLSearchParams(location.search).get('rate') === 'old', RATE_LO = RATE_OLD ? .55 : .35, RATE_HI = RATE_OLD ? 1.7 : 2.2;   // ?rate=old — как до шага 6г
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v)), lerp = (a, b, t) => a + (b - a) * t;
 
+/* этап 17 (23.12, слово владельца «неестественные движения»): замер поз в браузере — записи финтов и стойки с мячом сняты не лицом вперёд
+   (rohr_feint_stepover, _pullback, _cut — спиной, на 160–175°; _stop — боком, 86°) и сами поворачивают тело (_stop на 111°, _dragback на 71°,
+   стойка rohr_dribble_1 — на 280° за круг). На финте фигура за два кадра вставала спиной к ходу, а в конце записи рывком возвращалась.
+   При загрузке такие записи поворачиваются лицом вперёд, а их собственный поворот плавно снимается: куда смотрит игрок, решает логика. */
+const FACE0 = new Set(['rohr_feint_stepover', 'rohr_feint_pullback', 'rohr_feint_cut', 'rohr_feint_stop', 'rohr_feint_dragback', 'rohr_feint_side',
+  'rohr_dribble_1', 'rohr_dribble_3', 'receive_soccerball']);
+/* Записи шага и бега (PEL0): у многих таз в среднем повёрнут от «прямо» — у бега боком на 76°, у трусцы по диагонали на 25°, у приставного
+   на −18°. При смене записи таз перескакивал на разницу. При загрузке такие записи ставятся тазом прямо, а направление хода записи
+   считается от таза — так его и выбирает передвижение (поворот таза — отдельная плавная величина, an.pY). */
+const LOCO_CLIPS = ['walk', 'jog_forward', 'run_slow', 'run_medium', 'run_fast', 'run_sprint', 'walk_back', 'jog_backward', 'run_back',
+  'jog_strafe_left', 'jog_strafe_right', 'run_strafe_left', 'run_strafe_right', 'jog_forward_diagonal', 'jog_forward_diagonal_2',
+  'jog_backward_diagonal', 'jog_backward_diagonal_2'];
+const PEL0 = new Set([...LOCO_CLIPS, 'defend_shuffle_left', 'goalkeeper_sidestep', 'goalkeeper_sidestep_2']);
+function faceFix(d, c, mean) {             // mean — убрать только средний поворот таза (записи шага); иначе — начальный и набегающий (финты)
+  const nb = d.nb, hi = d.idx.Hips, n = c.n, s = 1 / 32767; if (hi === undefined || n < 2) return;
+  let q = c.q, h = c.h;
+  const yawAt = (f, bi = hi) => { const a = (f * nb + bi) * 4, x = q[a] * s, y = q[a + 1] * s, z = q[a + 2] * s, w = q[a + 3] * s; return Math.atan2(2 * (x * z + w * y), 1 - 2 * (x * x + y * y)); };
+  let y0 = yawAt(0), net = 0, prev = y0, sx = Math.cos(y0), sy = Math.sin(y0);
+  for (let f = 1; f < n; f++) { const y = yawAt(f); net += Math.atan2(Math.sin(y - prev), Math.cos(y - prev)); prev = y; sx += Math.cos(y); sy += Math.sin(y); }
+  if (mean) { y0 = Math.atan2(sy, sx); net = 0; if (Math.abs(y0) < .087) return; }
+  /* голова, шея и грудь в записях шага повёрнуты не так, как таз: у бега боком таз на 76° влево, грудь — на 55°, голова — на 9° (смотрит
+     вперёд). Поверни всё тело вместе с тазом — голова смотрела бы на 67° в сторону, а грудь была бы скручена на 21° мимо хода; взгляд
+     (lookAt) и доворот груди при этом считают, что без них верх тела смотрит прямо. Поэтому у каждой кости позвоночника, шеи и головы
+     убирается её собственный средний поворот (руки — вместе с грудью): в среднем всё тело записи смотрит прямо, качание в такт шагу
+     остаётся, а на сколько довернуть таз, грудь и голову, решает одна величина — an.pY — и взгляд. */
+  const own = {};
+  if (mean) { const my = bi => { let ax = 0, ay = 0; for (let f = 0; f < n; f++) { const y = yawAt(f, bi); ax += Math.cos(y); ay += Math.sin(y); } return Math.atan2(ay, ax); };
+    for (const k of ['Spine', 'Spine1', 'Spine2', 'Neck', 'Head']) { const bi = d.idx[k]; if (bi !== undefined) own[bi] = my(bi); }
+    const ch = d.idx.Spine2; if (ch !== undefined) for (const k in d.idx) if (/Shoulder|Arm|Hand/.test(k)) own[d.idx[k]] = own[ch]; }
+  q = c.q = new Int16Array(c.q); h = c.h = new Float32Array(c.h);                  // копии: общий файл записей не трогаем
+  const x0 = h[0], z0 = h[2];
+  for (let f = 0; f < n; f++) {
+    const u = f / (n - 1), phi = -(y0 + net * (c.loop ? u : u * u * (3 - 2 * u))), sn0 = Math.sin(phi / 2), cs0 = Math.cos(phi / 2);
+    for (let i = 0; i < nb; i++) { const a = (f * nb + i) * 4, x = q[a] * s, y = q[a + 1] * s, z = q[a + 2] * s, w = q[a + 3] * s;   // поворот вокруг вертикали: (0, sn, 0, cs) · q
+      const o = own[i], sn = o === undefined ? sn0 : Math.sin(-o / 2), cs = o === undefined ? cs0 : Math.cos(-o / 2);
+      q[a] = Math.round((cs * x + sn * z) * 32767); q[a + 1] = Math.round((cs * y + sn * w) * 32767); q[a + 2] = Math.round((cs * z - sn * x) * 32767); q[a + 3] = Math.round((cs * w - sn * y) * 32767); }
+    const dx = h[f * 3] - x0, dz = h[f * 3 + 2] - z0, C1 = Math.cos(phi), S1 = Math.sin(phi);
+    h[f * 3] = x0 + dx * C1 + dz * S1; h[f * 3 + 2] = z0 - dx * S1 + dz * C1;
+  }
+  if (c.v) { const C1 = Math.cos(-y0), S1 = Math.sin(-y0), vx = c.v[0], vz = c.v[1]; c.v = [vx * C1 + vz * S1, -vx * S1 + vz * C1]; }
+}
+
 export async function loadMoves(C, jsonUrl, binUrl) {
   T = C.THREE;
   const [d, buf] = C.fetchBuf ? await Promise.all([C.fetchBuf(jsonUrl, true), C.fetchBuf(binUrl, false)])   // шаг 6к: файлы запрошены заранее
@@ -38,17 +80,27 @@ export async function loadMoves(C, jsonUrl, binUrl) {
     const c = d.clips[k];
     c.name = k; c.q = q16.subarray(c.q_off, c.q_off + c.n * d.nb * 4); c.h = hf.subarray(c.h_off, c.h_off + c.n * 3);
     c.dur = (c.n - 1) / c.fps;
+    if (FACE0.has(k)) faceFix(d, c); else if (PEL0.has(k)) faceFix(d, c, true);
     c.dh = [c.h[(c.n - 1) * 3] - c.h[0], c.h[(c.n - 1) * 3 + 2] - c.h[2]];
     const mk = c.marks || {}; if (mk.contact ?? mk.release ?? mk.catch ?? mk.jump) c.hit = mk.contact ?? mk.release ?? mk.catch ?? mk.jump;   // метки набора Rohr
   }
+  /* этап 16: шов цикла. У jog_strafe_right таз на последнем кадре прыгал на 4,5 см (у остальных шаг ~1 см) — каждые 0,7 с бокового шага
+     тело дёргалось. Выброс на шве (шаг таза втрое больше соседних) заменяется средним соседних, остаток размазывается по циклу. */
+  for (const k in d.clips) { const c = d.clips[k], n = c.n; if (!c.loop || n < 8 || !c.v || Math.hypot(c.v[0], c.v[1]) < .3) continue;
+    for (const ax of [0, 2]) { const dh = c.h[(n - 1) * 3 + ax] - c.h[ax], sw = []; for (let f = 0; f < n; f++) sw.push(c.h[f * 3 + ax] - c.h[ax] - dh * f / (n - 1));
+      const st = []; for (let f = 0; f < n - 1; f++) st.push(sw[f + 1] - sw[f]);
+      const med = st.map(Math.abs).sort((a, b) => a - b)[(n - 1) >> 1]; let fix = 0;
+      for (const f of [0, n - 2]) { const want = f ? (st[n - 3] + st[n - 4]) / 2 : (st[1] + st[2]) / 2;
+        if (Math.abs(st[f] - want) > Math.max(.012, med * 3)) { fix += st[f] - want; st[f] = want; } }
+      if (!fix) continue;
+      for (let f = 0; f < n - 1; f++) st[f] += fix / (n - 1);
+      let acc = 0; for (let f = 1; f < n - 1; f++) { acc += st[f - 1]; c.h[f * 3 + ax] = c.h[ax] + dh * f / (n - 1) + acc; } } }
   MV = d; C.MV = d;
   // кандидаты передвижения: скорость записи (м/с у манекена), направление (в осях корпуса: +z — вперёд, +x — влево)
   const L = [];
   const add = (name, mirror, gkOnly) => { const c = d.clips[name]; if (!c) return;
     const vx = c.v[0] * (mirror ? -1 : 1), vz = c.v[1]; L.push({name, mirror, gkOnly, vx, vz, sp: Math.hypot(vx, vz), a: Math.atan2(vx, vz)}); };
-  for (const n of ['walk', 'jog_forward', 'run_slow', 'run_medium', 'run_fast', 'run_sprint', 'walk_back', 'jog_backward', 'run_back',
-    'jog_strafe_left', 'jog_strafe_right', 'run_strafe_left', 'run_strafe_right', 'jog_forward_diagonal', 'jog_forward_diagonal_2',
-    'jog_backward_diagonal', 'jog_backward_diagonal_2']) add(n, false);
+  for (const n of LOCO_CLIPS) add(n, false);
   add('defend_shuffle_left', false); add('defend_shuffle_left', true);
   add('goalkeeper_sidestep', false, true); add('goalkeeper_sidestep_2', false, true);
   d.loco = L; d.gait = new Set(L.map(q => q.name));
@@ -98,7 +150,8 @@ function sampleH(c, t, out) {
 
 /* ---------------- эпизоды: поза логики → запись ----------------
    clips — варианты (выбор по зерну фигуры: у обоих менеджеров одинаково), rm — путь таза записи сохраняется (прыжок, подкат),
-   upper — только верх тела (ноги — передвижение), hit — касание мяча совпадает с началом позы логики (удары) */
+   upper — только верх тела (ноги — передвижение), hit — касание мяча совпадает с началом позы логики (удары),
+   walk — жест стоя, а на ходу ноги идут (этап 17: жест во весь рост на идущем игроке — «статуя едет по газону») */
 const ACT = {
   kick: {clips: ['kick_soccerball', 'kick_soccerball_2', 'rohr_kick_power'], run: 'strike_foward_jog', hit: true, rm: .5, style: true},
   pass: {clips: ['soccer_pass', 'rohr_kick_side'], run: 'strike_foward_jog', hit: true, rm: .5, style: true},
@@ -114,7 +167,14 @@ const ACT = {
   poke: {clips: ['rohr_kick_side', 'kneeing_soccerball'], hit: true, lead: .2, rate: 1.2},
   head: {clips: ['soccer_header', 'header_soccerball'], hit: true, lead: .32, rate: 1.2, persist: true},
   headh: {clips: ['sad_cover_face'], upper: 'moving', loop: true, from: .15}, fish: {clips: ['jump_header'], hit: true, rm: 1, lead: .55, rate: 1.8, persist: true},
-  bike: {clips: ['kick_bicycle', 'scissor_kick'], hit: true, rm: .7}, volley: {clips: ['scissor_kick'], hit: true, rm: .7},
+  /* этап 17, эффектные удары (проверка глазами, покадрово). «С лёта» шёл записью «ножниц»: игрок за 0,7 с позы успевал упасть на спину,
+     и его рывком ставило на ноги. Теперь это удар стоя, нога на уровне колена (мяч на высоте полуметра). «Через себя» — полная запись:
+     прыжок, удар, приземление, подъём; пока игрок лежит или сидит, она не обрывается (lie), после удара идёт чуть быстрее (after) —
+     к концу позы логики он уже встаёт. Короткая запись kick_bicycle убрана: в ней игрок сидя висит над газоном.
+     at — доля позы логики в миг касания (FIN в index.html): касание записи приходится на миг, когда мяч долетел, а не на 0,2 с раньше;
+     hitAt — где в записи касание для такого мяча (у kick_soccerball по мячу на газоне — 0,15 с, по мячу на высоте колена — 0,26 с). */
+  bike: {clips: ['scissor_kick'], hit: true, rm: .7, at: .3, persist: true, lie: true, after: 1.25},
+  volley: {clips: ['kick_soccerball'], hit: true, rm: .5, at: .45, hitAt: .26, foot: true},
   chest: {clips: ['chest_receive']},
   /* 08.12, «вратарь встаёт рывком»: запись нырка (3,2 с: прыжок, падение, подъём) обрывали через 0,9 с — в воздухе — и за 0,2 с ставили
      вратаря на ноги; путь таза записи (rm 1) уносил тело на 2–3 м от места вратаря, откуда оно возвращалось скачком. Теперь запись
@@ -130,18 +190,18 @@ const ACT = {
   cele: {clips: ['celebrate_arms_up', 'celebrate_two_fists', 'celebrate_joyful_jump', 'celebrate_super_excited', 'celebrate_victory', 'rohr_celebrate_2', 'rohr_celebrate_3'], upper: 'moving', loop: true},
   plane: {clips: ['celebrate_arms_up'], upper: 'moving', loop: true}, fans: {clips: ['celebrate_rally_crowd'], upper: 'moving', loop: true},
   flip: {clips: ['celebrate_backflip'], rm: .4}, kneel: {clips: ['pray_knees'], hold: true, from: .45}, knees: {clips: ['sad_idle'], loop: true},
-  dance: {clips: ['celebrate_silly_dance'], loop: true}, flex: {clips: ['celebrate_flex'], loop: true}, heart: {clips: ['celebrate_idle'], loop: true},
-  shh: {clips: ['celebrate_two_fists'], loop: true}, ear: {clips: ['celebrate_rally_crowd'], loop: true}, tv: {clips: ['celebrate_victory'], loop: true},
-  hug: {clips: ['celebrate_idle'], loop: true},
-  clap: {clips: ['clap_standing'], upper: 'moving', loop: true}, argue: {clips: ['argue', 'angry_gesture'], loop: true},
+  dance: {clips: ['celebrate_silly_dance'], loop: true, walk: true}, flex: {clips: ['celebrate_flex'], loop: true, walk: true}, heart: {clips: ['celebrate_idle'], loop: true, walk: true},
+  shh: {clips: ['celebrate_two_fists'], loop: true, walk: true}, ear: {clips: ['celebrate_rally_crowd'], loop: true, walk: true}, tv: {clips: ['celebrate_victory'], loop: true, walk: true},
+  hug: {clips: ['celebrate_idle'], loop: true, walk: true},
+  clap: {clips: ['clap_standing'], upper: 'moving', loop: true}, argue: {clips: ['argue', 'angry_gesture'], loop: true, walk: true},
   shout: {clips: ['angry_gesture'], upper: 'moving'}, point: {clips: ['ref_point'], upper: 'moving'}, call: {clips: ['wave'], upper: 'moving'},
-  arms: {clips: ['sad_disappointed'], loop: true}, hips: {clips: ['nervous'], loop: true}, crouch: {clips: ['sad_defeat'], loop: true},
+  arms: {clips: ['sad_disappointed'], loop: true, walk: true}, hips: {clips: ['nervous'], loop: true, walk: true}, crouch: {clips: ['sad_defeat'], loop: true},
   push: {clips: ['foul_push'], rm: .3}, punch: {clips: ['foul_push'], rm: .3}, grab: {clips: ['foul_push'], rm: .3},
   rise: {clips: ['standing_up']}, card: {clips: ['ref_point'], upper: 'moving'}, cardy: {clips: ['rohr_card_yellow'], persist: true}, cardr: {clips: ['rohr_card_red'], persist: true}, adv: {clips: ['ref_point'], upper: 'moving'},
   watch: {clips: ['idle_look'], loop: true},
   kslide: {clips: ['pray_knees'], hold: true, from: .5, rate: .15},   // 02.12: «прикол» — тренер едет на коленях (m3d.js): стоит на коленях прямо, запись почти не идёт (к концу записи он кланяется до земли)
   cthrow: {clips: ['goalkeeper_overhand_throw'], persist: true},   // 21.11: «прикол» — тренер швыряет бутылку (m3d.js)
-  feint: {clips: ['rohr_feint_stepover', 'rohr_feint_dragback', 'rohr_feint_pullback', 'rohr_feint_stop', 'rohr_feint_cut', 'rohr_feint_side'], alt: ['feint_dodge_right', 'feint_dodging_a'], rm: .6, side: true, rate: 1.15, persist: true}, spin: {clips: ['soccer_spin'], rm: .5},
+  feint: {clips: ['rohr_feint_stepover', 'rohr_feint_dragback', 'rohr_feint_pullback', 'rohr_feint_stop', 'rohr_feint_cut', 'rohr_feint_side'], alt: ['feint_dodge_right', 'feint_dodging_a'], rm: .6, side: true, rate: 1.15, persist: true}, spin: {clips: ['soccer_spin'], rm: .15},
   receive: {clips: ['receive_soccerball'], rate: 1.5, moveOut: true, upper: 'moving'}, chestr: {clips: ['chest_receive'], rate: 1.3, moveOut: true},
   bsit: {clips: ['bench_sit'], hold: true, keep: true}, bcele: {clips: ['bench_celebrate_sitting', 'bench_clap'], loop: true, keep: true},
   bsad: {clips: ['bench_disbelief'], hold: true, keep: true}, butt: {clips: ['sad_frustration']}, hold: {clips: ['sad_idle'], loop: true},
@@ -159,29 +219,75 @@ const hipK = (rig, c) => rig.hipsRest.y / c.hipsY;
    опорная стопа едет. Теперь: выбор — по сглаженной скорости (≈0,12 с), запас «своей» записи больше (.18 → .4), и выбранная запись
    держится не меньше 0,45 с, пока скорость и направление в её пределах (скорость проигрывания всё равно идёт по настоящей скорости). */
 const LOCO_HOLD = 450, LOCO_KEEP = .4;
+/* этап 16 (23.12, слово владельца «движение как у настоящих»): замер на настоящем ходе матча в браузере — 17 % времени игрок идёт шагом
+   не туда, куда смотрит корпус (боком, по диагонали, пятясь), а записей медленного бокового шага нет: играла запись шага вперёд или
+   трусцы боком на трети скорости — опорная стопа ехала на 50–80 % скорости хода, ноги двигались «как в замедленной съёмке» (шаг раз в 1,6 с).
+   Как в больших играх (доворот и растяжение шага): низ тела (таз и ноги) довёрнут по ходу до WARP_MAX от направления записи, грудь —
+   наполовину (WARP_CHEST), голова смотрит как раньше; медленнее записи идут короче и не намного реже (длина шага и частота делят
+   скорость поровну, частота не ниже CAD_LO), быстрее — шаг до STRIDE_HI длиннее. Записи шага (walk, walk_back) доворачиваются до
+   WARP_WALK: шагом вбок идут обычным шагом — таз по ходу, плечи вполоборота, голова на мяч, — а не замедленной трусцой боком
+   (запись, которая шла бы медленнее SLOW_K своей скорости, проигрывает выбор: SLOW_PEN). ?warp=0 — как было. */
+const WARP_ON = new URLSearchParams(location.search).get('warp') !== '0';
+const WARP_MAX = 1.05, WARP_WALK = 1.75, WARP_CHEST = .5, STRIDE_HI = 1.15, CAD_LO = {walk: .7, walk_back: .7}, CAD_LO_JOG = .6, SLOW_K = .6, SLOW_PEN = .5;
+const warpMax = name => name === 'walk' || name === 'walk_back' ? WARP_WALK : WARP_MAX;
+const LEGS = new Set(['LeftUpLeg', 'LeftLeg', 'LeftFoot', 'LeftToeBase', 'RightUpLeg', 'RightLeg', 'RightFoot', 'RightToeBase']);
+const WARP_K = {Hips: 1, Spine: .83, Spine1: .67};
+const wrapA = x => Math.atan2(Math.sin(x), Math.cos(x));
+/* этап 17 (23.12, «неестественные движения»): замер поз в браузере — таз фигуры переворачивался на 180° за 0,1–0,2 с, когда шаг вперёд с доворотом
+   сменялся шагом назад (ход под 84–103° к корпусу: у двух записей таз смотрит в противоположные стороны, а смешивались они напрямую) — 14 рывков
+   таза на фигуру в минуту. Теперь поворот низа тела относительно корпуса — одна непрерывная величина (an.pY): к нужному положению она идёт не быстрее
+   PEL.rel (и не быстрее PEL.v по миру, когда поворачивается и сам корпус), все записи в смеси повёрнуты на неё же, а пока таз в повороте, запись шага
+   берётся по ходу относительно таза — через приставной шаг, как разворачивается человек. Сменить «вперёд» на «назад» дороже на PEL.sw за радиан поворота таза. */
+const PEL = {v: 9, rel: 6.5, idle: 4.5, sw: .35, res: .5, near: .3};
+function pelTurn(an, pT, th, dt, rel) {
+  const wR = an.thP !== undefined && dt > 0 ? clamp(wrapA(th - an.thP) / dt, -12, 12) : 0; an.thP = th;
+  if (an.pY === undefined) { an.pY = pT; return; }
+  const lo = Math.max(-rel, -PEL.v - wR), hi = Math.min(rel, PEL.v - wR);
+  an.pY = clamp(an.pY + clamp((pT - an.pY) / Math.max(dt, .07), lo, hi) * dt, -WARP_WALK, WARP_WALK);
+}
+function pickRel(f, aP, sp, gk) {          // запись шага по ходу относительно таза (пока таз в повороте)
+  let best = null, bs = 1e9; const L1 = f.an.loco, top = L1.length ? L1[L1.length - 1] : null;
+  for (const L of MV.loco) {
+    if (L.gkOnly && !gk) continue;
+    const ls = L.sp * hipK(f.rig, MV.clips[L.name]), d = Math.abs(wrapA(aP - L.a));
+    let s = d * .5 + Math.max(0, d - PEL.res) * 4 + Math.abs(Math.log(sp / ls)) * (sp < ls ? .6 : 1.1);
+    if (top && top.name === L.name && top.mirror === L.mirror) s -= .25;
+    if (s < bs) { bs = s; best = L; }
+  }
+  return best;
+}
+function strideFor(r, name) {              // r — скорость игрока к скорости записи → доля длины шага (частота = r / доля)
+  if (!WARP_ON) return 1;
+  if (r >= 1) return Math.min(STRIDE_HI, Math.pow(r, .4));
+  return Math.max(.2, r / Math.max(CAD_LO[name] || CAD_LO_JOG, Math.sqrt(r)));
+}
 function pickLoco(f, lx, lz, sp, gk, holder, now) {
-  let best = null, bs = 1e9; const an = f.an, cur = an.loco.length ? an.loco[an.loco.length - 1] : null;
+  let best = null, bs = 1e9; const an = f.an, cur = an.l0 || (an.loco.length ? an.loco[an.loco.length - 1] : null);   // an.l0 — прошлый устоявшийся выбор (на экране при повороте таза может быть другая запись)
   const a = Math.atan2(lx, lz);
   for (const L of MV.loco) {
     if (L.gkOnly && !gk) continue;
     const k = hipK(f.rig, MV.clips[L.name]), ls = L.sp * k;
     let d = Math.abs(Math.atan2(Math.sin(a - L.a), Math.cos(a - L.a)));
-    let s = d * 2.2 + Math.abs(Math.log(sp / ls)) * 1.1;
-    if (sp / ls < .55 || sp / ls > 1.7) s += .8;
+    const wm = warpMax(L.name);
+    let s = WARP_ON ? d * .5 + Math.max(0, d - wm) * 4 + Math.abs(Math.log(sp / ls)) * 1.1 : d * 2.2 + Math.abs(Math.log(sp / ls)) * 1.1;
+    if ((!WARP_ON && sp / ls < .55) || sp / ls > 1.7) s += .8;
+    if (WARP_ON && sp / ls < SLOW_K && !L.gkOnly) s += SLOW_PEN;
+    if (WARP_ON && Math.abs(L.a) > 2.2) s += .15;                 // вбок — охотнее шагом вперёд с доворотом, чем пятясь
+    if (WARP_ON && an.pY !== undefined) s += PEL.sw * Math.abs(clamp(wrapA(a - L.a), -wm, wm) - an.pY);   // этап 17: на сколько пришлось бы повернуть таз
     if (L.gkOnly && sp < 3) s -= .3;
-    if (cur && cur.name === L.name && cur.mirror === L.mirror) { s -= LOCO_KEEP;            // гистерезис: не дёргаться между соседними
-      if (now - (an.locoT || 0) < LOCO_HOLD && d < .45 && sp / ls > .5 && sp / ls < 1.9) return L; }           // только что выбрана и ещё подходит — держим
+    if (cur && cur.name === L.name && cur.mirror === L.mirror) { s -= WARP_ON ? .25 : LOCO_KEEP;            // гистерезис: не дёргаться между соседними
+      if (now - (an.locoT || 0) < LOCO_HOLD && d < (WARP_ON ? wm - .1 : .45) && sp / ls > (WARP_ON ? .15 : .5) && sp / ls < 1.9) return L; }           // только что выбрана и ещё подходит — держим
     if (s < bs) { bs = s; best = L; }
   }
   const dr = holder && sp > 1.6 && sp < 4.2 && Math.abs(a) < .5 && MV.clips.dribble;
-  if (dr) best = {name: 'dribble', mirror: false, sp: MV.clips.dribble.v[1]};
+  if (dr) best = {name: 'dribble', mirror: false, sp: MV.clips.dribble.v[1], a: 0};
   else if (cur && cur.name === 'dribble' && holder && sp > 1.3 && sp < 4.6 && Math.abs(a) < .7) best = cur;
   if (!best || !cur || best.name !== cur.name || best.mirror !== cur.mirror) an.locoT = now;
   return best;
 }
-function setLoco(f, name, mirror, rate) {
+function setLoco(f, name, mirror, rate, ss, wy, dir, cs) {
   const an = f.an, L = an.loco, top = L[L.length - 1];
-  if (top && top.name === name && top.mirror === mirror) { top.target = 1; top.rate = rate; return; }
+  if (top && top.name === name && top.mirror === mirror) { top.target = 1; top.rate = rate; top.ssT = ss; top.wyT = wy; return; }
   const c = MV.clips[name];
   let t = 0;
   if (top && top.loop && c.loop) {                 // стык фаз: та же доля шага по левому бедру (зеркало — полцикла)
@@ -191,19 +297,47 @@ function setLoco(f, name, mirror, rate) {
   for (const l of L) l.target = 0;
   const gait = MV.gait.has(name);                  // этап 5: циклы шага идут по общей фазе (см. animate)
   if (gait && !L.some(l => l.gait)) f.an.gph = (((t / c.dur - c.ph + (mirror ? .5 : 0)) % 1) + 1) % 1;
-  L.push({name, mirror, t, w: top ? 0 : 1, target: 1, rate, loop: c.loop, gait, stride: gait ? Math.hypot(c.v[0], c.v[1]) * hipK(f.rig, c) * c.dur : 0});
+  L.push({name, mirror, t, w: top ? 0 : 1, target: 1, rate, loop: c.loop, gait, stride: gait ? Math.hypot(c.v[0], c.v[1]) * hipK(f.rig, c) * c.dur : 0,
+    ss: ss === undefined ? 1 : ss, ssT: ss, wy: wy || 0, wyT: wy, dir, cs});   // этап 16: доля длины шага и доворот низа тела — свои у каждой записи в смеси
   if (L.length > 4) L.shift();
 }
 
 /* ---------------- поза фигуры: смесь записей → кости ---------------- */
-const W_ = {}, _q1 = {}, _t = {};
+const W_ = {}, _q1 = {}, _t = {}, WL_ = {}, WA_ = {};      // WL_, WA_ — цепочки костей «только шаг» и «только эпизод»
+let _qs = null, _qy = null, _va = null, _vb = null;
+let _pY = null;                             // общий поворот таза фигуры в этой позе (an.pY)
+function legWarp(s, k, q) {                // этап 16: запись в смеси — низ тела довёрнут по ходу, грудь наполовину
+  /* этап 17: таз и грудь у всех записей смеси повёрнуты одинаково (на общий поворот таза), а на свою поправку по ходу — только ноги:
+     иначе при смене записи таз у двух записей смотрел в разные стороны (до 57°) и за время смешивания перескакивал */
+  const y = LEGS.has(k) ? s.wy : (_pY === null ? s.wy : _pY) * (WARP_K[k] || WARP_CHEST);
+  if (y) { const h = y / 2; q.premultiply(_qy.set(0, Math.sin(h), 0, Math.cos(h))); }
+}
+/* длина шага: нога целиком (бедро и голень) поворачивается от тазобедренного сустава к вертикали на долю (1 − k) своего отклонения.
+   Колено согнуто как в записи — стопа в переносе так же поднята, а не волочится; стопа смотрит как в записи. Короче шаг — таз чуть выше
+   (опорная нога прямее): стопы на газон ставит footLock в m3d.js. */
+function legSwing(f, side, k) {
+  const rig = f.rig, B = f.bones, up = side + 'UpLeg', lo = side + 'Leg', ft = side + 'Foot';
+  if (!B[up] || !B[lo] || !B[ft] || !W_[up] || !W_[lo] || !W_[ft] || !rig.bindPos[ft]) return;
+  const G = rig.legV || (rig.legV = {});
+  if (!G[up]) { G[up] = rig.bindPos[lo].clone().sub(rig.bindPos[up]); G[lo] = rig.bindPos[ft].clone().sub(rig.bindPos[lo]); G[up + 'q'] = rig.bindQ[up].clone().invert(); G[lo + 'q'] = rig.bindQ[lo].clone().invert(); }
+  _va.copy(G[up]).applyQuaternion(_qs.copy(W_[up]).multiply(G[up + 'q']));
+  _vb.copy(G[lo]).applyQuaternion(_qs.copy(W_[lo]).multiply(G[lo + 'q']));
+  _va.add(_vb); const len = _va.length(), hz = Math.hypot(_va.x, _va.z); if (len < 1e-4 || hz < 1e-4) return;
+  const th = Math.atan2(hz, -_va.y), h = (1 - k) * th / 2, sn = Math.sin(h) / hz;       // ось — (dz, 0, −dx): поворот ноги к вертикали
+  _qs.set(_va.z * sn, 0, -_va.x * sn, Math.cos(h));
+  W_[up].premultiply(_qs); W_[lo].premultiply(_qs);
+  const p = rig.parent[up];
+  B[up].quaternion.copy(_ql.copy(p ? W_[p] : rig.topQ).invert().multiply(W_[up]));
+  B[ft].quaternion.copy(_ql.copy(W_[lo]).invert().multiply(W_[ft]));
+}
 const HIP_OFF = .7, HIP_V = 3;   // тело от места игрока: не дальше (м) и не быстрее (м/с)
 let _ql, _qm, _qw, _tmp, _v1, _v2, _v3, _qi;
-function ensureTmp() { if (_ql) return; _ql = _qa(); _qm = _qa(); _qw = _qa(); _tmp = _qa(); _qi = _qa(); _v1 = new T.Vector3(); _v2 = new T.Vector3(); _v3 = new T.Vector3(); }
-function pose(f, samples, actS, actW, upperOnly) {
+function ensureTmp() { if (_ql) return; _ql = _qa(); _qm = _qa(); _qw = _qa(); _tmp = _qa(); _qi = _qa(); _qs = _qa(); _qy = _qa(); _va = new T.Vector3(); _vb = new T.Vector3(); _v1 = new T.Vector3(); _v2 = new T.Vector3(); _v3 = new T.Vector3(); }
+function pose(f, samples, actS, actW, low) {      // low — доля эпизода в низе тела (0 — ноги идут сами)
   ensureTmp();
   const rig = f.rig, Q0 = rigQ0(rig), B = f.bones;
   let wsum = 0; for (const s of samples) wsum += s.w;
+  _pY = WARP_ON && f.an && f.an.pY !== undefined ? f.an.pY : null;
   for (const k of rig.order) {
     const b = B[k]; if (!b) continue;
     const i = MV.idx[k], p = rig.parent[k], pw = p ? W_[p] : rig.topQ, w = W_[k] || (W_[k] = _qa());
@@ -212,19 +346,37 @@ function pose(f, samples, actS, actW, upperOnly) {
       for (const s of samples) {
         const c = MV.clips[s.name], src = s.mirror ? MV.idx[mirrorMX(k)] : i;
         sampleQ(c, s.t, src, s.mirror, _qm, _tmp);
+        if (s.ss !== undefined) legWarp(s, k, _qm);
         if (!acc) q.copy(_qm); else q.slerp(_qm, s.w / (acc + s.w));
         acc += s.w;
       }
-      if (actS && (!upperOnly || UPPER.has(k))) {
-        const c = MV.clips[actS.name], src = actS.mirror ? MV.idx[mirrorMX(k)] : i;
+      const aw = actS ? (UPPER.has(k) ? actW : actW * low) : 0;
+      if (actS) {
+        /* этап 17: эпизод смешивается с шагом в осях родительской кости, а не «по миру». Замер: на выходе из паса предплечье за кадр
+           перескакивало на 140° — у записи паса и записи бега рука в пространстве смотрит в противоположные стороны, и «короткий путь»
+           между ними менялся от кадра к кадру. В своих суставах (локоть, плечо) позы близки — переход идёт как у человека. */
+        const c = MV.clips[actS.name], src = actS.mirror ? MV.idx[mirrorMX(k)] : i, wa = WA_[k] || (WA_[k] = _qa()), wl = WL_[k] || (WL_[k] = _qa());
         sampleQ(c, actS.t, src, actS.mirror, _qm, _tmp);
-        if (!acc) q.copy(_qm); else q.slerp(_qm, actW);
-      }
-      w.copy(q).multiply(Q0[k]).multiply(rig.bindQ[k]);
-      _ql.copy(pw).invert().multiply(w);
-    } else { _ql.copy(rig.bindLocal[k]); w.copy(pw).multiply(_ql); }
+        if (actS.wy || _pY) legWarp(actS, k, _qm);
+        wa.copy(_qm).multiply(Q0[k]).multiply(rig.bindQ[k]);
+        if (!acc) { wl.copy(wa); w.copy(wa); _ql.copy(pw).invert().multiply(w); }
+        else {
+          wl.copy(q).multiply(Q0[k]).multiply(rig.bindQ[k]);
+          _ql.copy(p ? WL_[p] : rig.topQ).invert().multiply(wl);
+          if (aw > 0) _ql.slerp(_qw.copy(p ? WA_[p] : rig.topQ).invert().multiply(wa), aw);
+          w.copy(pw).multiply(_ql);
+        }
+      } else { w.copy(q).multiply(Q0[k]).multiply(rig.bindQ[k]); _ql.copy(pw).invert().multiply(w); }
+    } else {
+      _ql.copy(rig.bindLocal[k]); w.copy(pw).multiply(_ql);
+      if (actS) { (WL_[k] || (WL_[k] = _qa())).copy(p ? WL_[p] : rig.topQ).multiply(_ql); (WA_[k] || (WA_[k] = _qa())).copy(p ? WA_[p] : rig.topQ).multiply(_ql); }
+    }
     b.quaternion.copy(_ql);
   }
+  { let g1 = 0, g2 = 0, gw = 0; for (const s of samples) if (s.stride && s.ss !== undefined) { g1 += s.w * s.stride; g2 += s.w * s.stride * s.ss; gw += s.w; }   // этап 16: длина шага смеси
+    let k = g1 > 0 ? g2 / g1 : 1; if (wsum > 0) k = 1 + (k - 1) * Math.min(1, gw / wsum);      // этап 17: по доле записей шага в смеси — иначе на первом кадре шага ноги стойки перескакивали
+    if (actS && low > 0) k = 1 + (k - 1) * (1 - actW * low);
+    if (Math.abs(k - 1) > .01) { legSwing(f, 'Left', k); legSwing(f, 'Right', k); } }
   // таз: высота и покачивание из записей; путь вперёд у циклов убран (фигуру ведёт логика), у эпизодов — доля rm
   const hp = _v1.copy(rig.hipsRest); let acc = 0;
   const hipOf = (s, out) => {
@@ -233,10 +385,14 @@ function pose(f, samples, actS, actW, upperOnly) {
     if (s.loop) { const u = (s.t % c.dur) / c.dur; dx -= c.dh[0] * u; dz -= c.dh[1] * u; }
     else { const rm = s.rm || 0; dx *= rm; dz *= rm; }
     if (s.mirror) dx = -dx;
+    if (s.ss !== undefined && s.ss !== 1) { dx *= s.ss; dz *= s.ss; }                      // этап 16: короче шаг — меньше качание таза
+    if (s.wy) { const cs = Math.cos(s.wy), sn = Math.sin(s.wy), x = dx; dx = x * cs + dz * sn; dz = -x * sn + dz * cs; }
     return out.set(rig.hipsRest.x + dx * k, h.y * k, rig.hipsRest.z + dz * k);
   };
-  for (const s of samples) { hipOf(s, _v3); if (!acc) hp.copy(_v3); else hp.lerp(_v3, s.w / (acc + s.w)); acc += s.w; }
-  if (actS && !upperOnly) { hipOf(actS, _v3); if (!acc) hp.copy(_v3); else hp.lerp(_v3, actW); }
+  let up = 0;
+  for (const s of samples) { hipOf(s, _v3); if (!acc) hp.copy(_v3); else hp.lerp(_v3, s.w / (acc + s.w)); acc += s.w; up += s.w * (s.wy || 0); }
+  if (actS && low > 0) { hipOf(actS, _v3); if (!acc) hp.copy(_v3); else hp.lerp(_v3, actW * low); }
+  f.upYaw = _pY !== null ? WARP_CHEST * _pY : WARP_CHEST * ((acc ? up / acc : 0) * (actS ? 1 - actW : 1) + (actS ? (actS.wy || 0) * actW : 0));                          // на сколько грудь довёрнута вместе с ногами (взгляд это учитывает)
   /* 22.12, слово владельца «игрок улетает куда-то»: замер в браузере (каждый показанный кадр) — в стойке защитника (rohr_defend) и в финте
      «разворот» таз уезжал от места игрока на 1,3–1,8 м, а в конце удара возвращался за один кадр (до 1,7 м). Один предел на все записи:
      тело не дальше HIP_OFF от места игрока и смещается не быстрее HIP_V — без скачков, какой бы ни была запись. */
@@ -246,13 +402,37 @@ function pose(f, samples, actS, actW, upperOnly) {
     else { const ex = tx - f.hoX, ez = tz - f.hoZ, e = Math.hypot(ex, ez), lim = HIP_V * gap; if (e > lim) { f.hoX += ex / e * lim; f.hoZ += ez / e * lim; } else { f.hoX = tx; f.hoZ = tz; } }
     hp.x = rig.hipsRest.x + f.hoX; hp.z = rig.hipsRest.z + f.hoZ; }
   const top = B[rig.top]; if (top) top.position.copy(_v2.copy(hp).sub(rig.topPos).applyQuaternion(_qi.copy(rig.topQ).invert()).divideScalar(rig.topScale));
+  const S = f.an && f.an.snap;                 // этап 17: запись эпизода сменилась — поза доходит до новой от той, что была на экране
+  if (S && S.t0 !== undefined) { const u = (performance.now() - S.t0) / S.ms;
+    if (!(u >= 0 && u < 1)) S.t0 = undefined;
+    else { const w = 1 - u * u * (3 - 2 * u); for (const k of rig.order) { const b = B[k], q = S.q[k]; if (b && q) b.quaternion.slerp(q, w); } if (top && S.p) top.position.lerp(S.p, w); } }
+}
+/* этап 17: замер — когда одна запись эпизода сменяла другую (жест → жест, финт → пас, приём → пас), поза менялась за один кадр: руки и ноги
+   перескакивали на 60–170°. Теперь при такой смене запоминается поза, что была на экране, и новая запись проступает из неё за SNAP_MS
+   (удар — быстрее: касание мяча ждать нельзя). Голова и шея — отдельно: их ведёт взгляд (lookAt). */
+const SNAP_MS = 160, SNAP_KICK = 80;
+function snapPose(f, ms) {
+  if (!f.rig || !f.bones) return; ensureTmp();
+  const an = f.an, B = f.bones, S = an.snap || (an.snap = {q: {}, p: null});
+  for (const k of f.rig.order) { const b = B[k]; if (!b || k === 'Head' || k === 'Neck') continue; (S.q[k] || (S.q[k] = _qa())).copy(b.quaternion); }
+  const top = B[f.rig.top]; if (top) (S.p || (S.p = new T.Vector3())).copy(top.position);
+  S.t0 = performance.now(); S.ms = ms;
 }
 
 /* ---------------- одна фигура за кадр ---------------- */
 /* 22.12, слово владельца «не должно быть бега спиной и кручения»: замер в браузере — к цели паса фигура доворачивалась до 20 рад/с (1100°/с),
    лицом к владельцу мяча пятились до 4 м/с. Теперь: к цели удара — не быстрее YAW_KICK, лицом к мячу держатся только шагом (GUARD_V),
    быстрее BACK_RUN спиной вперёд не бегут — разворачиваются по ходу. */
-const GUARD_V = 2.3, BACK_RUN = 2.3, YAW_KICK = 8;
+/* этап 17 (23.12, «также бегают спиной»): замер — из 37 случаев «спиной быстрее шага» за 4 минуты 17 давал опекун (лицом к владельцу мяча до 2,3 м/с
+   и сколько угодно метров). Теперь лицом к владельцу держатся только шагом (GUARD_V) и не дальше GUARD_MAX метров спиной подряд — дальше как все,
+   корпус по ходу, пока не остановится; быстрее BACK_RUN спиной не бегут. */
+const GUARD_V = 1.7, BACK_RUN = 1.8, YAW_KICK = 8, GUARD_MAX = 2.2;
+/* этап 17 (23.12, покадровый разбор «кручения»): игрок на бегу 3–4 м/с отдавал пас назад-вбок — фигура за четверть секунды проворачивалась
+   к цели паса на 124°, шла боком и откручивалась обратно: три рывка за секунду. К цели удара корпус теперь доворачивается тем меньше, чем
+   быстрее игрок бежит: стоя — до KICK_TURN.slow, на бегу — до KICK_TURN.fast (пас вбок и назад отдают, не разворачиваясь). */
+const KICK_TURN = {slow: 1.7, fast: .8, v0: 1.2, v1: 3.4};
+const kickLim = sp => lerp(KICK_TURN.slow, KICK_TURN.fast, clamp((sp - KICK_TURN.v0) / (KICK_TURN.v1 - KICK_TURN.v0), 0, 1));
+const FEINT_V = 1.6, SPIN_GAP = 8000;      // финт записью — только на месте и шагом (м/с); разворот-«волчок» — не чаще раза в SPIN_GAP мс
 function seedPick(f, list, salt) { return list[((f.seed >>> 0) + (salt || 0)) % list.length]; }
 export function animate(C, f, p, F3, now, dt) {
   const an = f.an, K = C.K, gk = !!p.gk;
@@ -264,7 +444,10 @@ export function animate(C, f, p, F3, now, dt) {
   const yS = f.ys !== undefined ? f.ys : f.yaw, mvA = Math.atan2(vx, vz), wrap = x => Math.atan2(Math.sin(x), Math.cos(x));
   let yawWant = 0, guard = false;
   const hp = !isHolder && typeof holder !== 'undefined' && holder && typeof players !== 'undefined' ? players[holder] : null;
-  if (hp && p.t < 2 && hp.t !== p.t && !p.gk && sp < GUARD_V && Math.hypot(hp.x - p.x, hp.y - p.y) * K < 6 && !(an.act && !an.act.fadeOut)) {
+  { const shown = f.ry !== undefined ? f.ry : yS;                // путь спиной вперёд на показанной фигуре (м подряд)
+    if (sp > .35 && Math.abs(wrap(mvA - shown)) > 1.75) { an.bkD = (an.bkD || 0) + sp * dt; an.bkT = now; } else if (Math.abs(now - (an.bkT || 0)) > 700) an.bkD = 0;
+    if (an.gOff) { if (sp < .35) an.gOff = false; } else if ((an.bkD || 0) > GUARD_MAX) an.gOff = true; }
+  if (hp && p.t < 2 && hp.t !== p.t && !p.gk && !an.gOff && sp < GUARD_V && Math.hypot(hp.x - p.x, hp.y - p.y) * K < 6 && !(an.act && !an.act.fadeOut)) {
     const yb = Math.atan2(hp.x - p.x, hp.y - p.y); yawWant = wrap(yb - yS); guard = true;
   }
   /* этап 5: корпус по ходу удара и при быстром беге спиной (только показ, курс логики не меняем).
@@ -275,7 +458,7 @@ export function animate(C, f, p, F3, now, dt) {
   if (!an.turnBack && back && sp > BACK_RUN && !gk && !isHolder && !guard && p.t < 2) { an.turnBack = true; an.turnBackT = now + 700; }
   else if (an.turnBack && now > an.turnBackT && (sp < BACK_RUN - .5 || Math.abs(wrap(mvA - f.yaw)) < 1.6 || guard)) an.turnBack = false;
   let yRate = 6, yMax = 7;
-  if (an.kick && now < an.kick.until && an.act && !an.act.fadeOut) { yawWant = wrap(an.kick.dir - yS); yRate = 12; yMax = YAW_KICK; }
+  if (an.kick && now < an.kick.until && an.act && !an.act.fadeOut) { const m = an.kick.lim || 3.2; yawWant = clamp(wrap(an.kick.dir - yS), -m, m); yRate = 12; yMax = YAW_KICK; }
   else if (an.turnBack) { yawWant = wrap(mvA - yS); yMax = 6; }
   an.yawAdd = wrap(an.yawAdd + clamp(wrap(yawWant - an.yawAdd) * Math.min(1, dt * yRate), -yMax * dt, yMax * dt));
   const th = f.ry !== undefined ? f.ry : yS + an.yawAdd, lx = vx * Math.cos(th) - vz * Math.sin(th), lz = vx * Math.sin(th) + vz * Math.cos(th);
@@ -295,15 +478,27 @@ export function animate(C, f, p, F3, now, dt) {
   }
   // передвижение
   // этап 5: выбор записи — по сглаженной скорости, «стоит / идёт» — с запасом (иначе на 0,3 м/с стойка ↔ шаг мигают)
-  const ks = an.svx === undefined ? 1 : 1 - Math.exp(-dt / .12);
-  an.svx = an.svx === undefined ? lx : an.svx + (lx - an.svx) * ks; an.svz = an.svz === undefined ? lz : an.svz + (lz - an.svz) * ks;
+  // этап 17: сглаживается скорость по полю и каждый кадр переводится в оси фигуры. Раньше сглаживалась уже в осях фигуры: пока фигура
+  // поворачивалась (до 8 рад/с), «куда иду относительно корпуса» отставало на ~55° — на развороте ноги шли боком и назад, хотя игрок бежал вперёд
+  const ks = an.wvx === undefined ? 1 : 1 - Math.exp(-dt / .12);
+  an.wvx = an.wvx === undefined ? vx : an.wvx + (vx - an.wvx) * ks; an.wvz = an.wvz === undefined ? vz : an.wvz + (vz - an.wvz) * ks;
+  an.svx = an.wvx * Math.cos(th) - an.wvz * Math.sin(th); an.svz = an.wvx * Math.sin(th) + an.wvz * Math.cos(th);
   const ssp = Math.hypot(an.svx, an.svz);
   an.moving = an.moving ? ssp > .24 || sp > .45 : sp > .45 && ssp > .32;
   if (an.moving) {
-    const L = pickLoco(f, an.svx, an.svz, Math.max(.3, ssp), gk, isHolder, now);
+    const L0 = pickLoco(f, an.svx, an.svz, Math.max(.3, ssp), gk, isHolder, now); an.l0 = L0;      // устоявшийся выбор: какой записью идти и куда повернуть таз
+    const mvL = Math.atan2(an.svx, an.svz), wm0 = warpMax(L0.name), a0 = an.act;
+    const body = a0 && !a0.fadeOut && a0.w > .3 && a0.upper !== true && !(a0.upK > .5);            // эпизод во весь рост (удар, подкат) — таз по корпусу
+    const pT = WARP_ON && L0.a !== undefined && !body ? clamp(wrapA(mvL - L0.a), -wm0, wm0) : 0;
+    pelTurn(an, pT, th, dt, PEL.rel);
+    const aP = wrapA(mvL - an.pY), wyOf = dir => WARP_ON ? clamp(an.pY + clamp(wrapA(aP - dir), -PEL.res, PEL.res), -WARP_WALK, WARP_WALK) : 0;
+    const L = WARP_ON && !body && Math.abs(pT - an.pY) > PEL.near ? pickRel(f, aP, Math.max(.3, ssp), gk) || L0 : L0;   // таз ещё в повороте — шаг по ходу относительно таза
     const c = MV.clips[L.name], k = hipK(f.rig, c);
-    const rr = sp / (Math.hypot(c.v[0], c.v[1]) * k);
-    setLoco(f, L.name, L.mirror, clamp(rr, RATE_LO, RATE_HI));   // шаг 6г: шире — шаг точнее в такт скорости
+    const cs = Math.hypot(c.v[0], c.v[1]) * k, rr = sp / cs;
+    const ss = MV.gait.has(L.name) ? strideFor(rr, L.name) : 1, wy = L.a === undefined ? 0 : L === L0 ? clamp(wyOf(L.a), -wm0, wm0) : wyOf(L.a);
+    setLoco(f, L.name, L.mirror, clamp(rr / ss, RATE_LO, RATE_HI), ss, wy, L.a, cs);   // шаг 6г: шире — шаг точнее в такт скорости
+    // этап 16: уходящие из смеси записи шага тоже идут по ходу и своей длиной шага, а не как в момент смены
+    for (const l of an.loco) if (l.target === 0) { if (l.dir !== undefined && l.cs) { l.wyT = wyOf(l.dir); l.ssT = strideFor(sp / l.cs, l.name); } else l.wyT = WARP_ON ? an.pY : 0; }
     if (C.STATQ && p.t < 2 && !f.bench && !f.staff) {           // шаг 6з (?stat=1): скорости фигур и упор скорости проигрывания
       const R = C.STAT.run || (C.STAT.run = {n: 0, t: 0, max: 0, hist: new Array(20).fill(0), hiT: 0, loT: 0, clip: {}});
       R.n++; R.t += dt; R.max = Math.max(R.max, sp); R.hist[Math.min(19, Math.floor(sp / .5))] += dt;
@@ -311,14 +506,16 @@ export function animate(C, f, p, F3, now, dt) {
     }
   } else {
     const ball3 = typeof ball !== 'undefined' ? Math.hypot(ball.x - p.x, ball.y - p.y) * K : 99;
-    const near = hp && p.t < 2 && hp.t !== p.t && Math.hypot(hp.x - p.x, hp.y - p.y) * K < 6;
+    /* этап 16: опекающий владельца мяча, когда стоит, — в обычной стойке готовности. Раньше играла запись «оборонительная работа ног»
+       (rohr_defend_*): по логике игрок стоит, а тело уезжало от его места на 0,7 м и шагало на метр — рядом с мячом, у всех на виду. */
     let idle = gk ? 'goalkeeper_idle' : isHolder && MV.clips.rohr_dribble_3 ? (f.seed % 2 ? 'rohr_dribble_3' : 'rohr_dribble_1')      // стоит с мячом — набивает/держит мяч
-      : near && MV.clips.rohr_defend_1 ? (f.seed % 2 ? 'rohr_defend_1' : 'rohr_defend_2')                                           // опекает владельца — стойка защитника
       : ball3 < 9 && S.phase === 'play' && !stopped ? 'offensive_idle' : 'idle_breathing';
     const it = an.loco[an.loco.length - 1];                      // этап 5: стойку не меняем чаще раза в 1,5 с (мяч у границы 9 м — мигала)
     if (it && !it.gait && it.name !== idle && !gk && now - (an.idleT || 0) < 1500 && MV.clips[it.name].loop) idle = it.name;
     if (!it || it.name !== idle) an.idleT = now;
-    setLoco(f, idle, false, 1);
+    pelTurn(an, 0, th, dt, PEL.idle); an.l0 = null;
+    setLoco(f, idle, false, 1, undefined, WARP_ON ? an.pY : 0);
+    for (const l of an.loco) l.wyT = WARP_ON ? an.pY : 0;      // этап 17: остановился — низ тела возвращается к корпусу вместе со стойкой, без рывка
     if (C.STATQ && p.t < 2 && !f.bench && !f.staff && C.STAT.run) { C.STAT.run.idleT = (C.STAT.run.idleT || 0) + dt; }
   }
   /* этап 5: циклы шага (бег, шаг, приставной, спиной) — на общей фазе по левому бедру. Раньше у каждой записи было своё время:
@@ -326,26 +523,31 @@ export function animate(C, f, p, F3, now, dt) {
      Теперь частота шага одна на всех: скорость / средняя по весам длина цикла (у каждой записи стопа идёт в такт скорости) */
   const L = an.loco, fade = 1 - Math.exp(-dt / .16);
   let gw = 0, gs = 0, gt = null;
-  for (const l of L) { l.w += (l.target - l.w) * fade; if (l.gait) { gw += l.w; gs += l.w * l.stride; if (!gt || l.w > gt.w) gt = l; } }
+  const kS = 1 - Math.exp(-dt / .15);
+  for (const l of L) { l.w += (l.target - l.w) * fade;
+    if (l.ssT !== undefined) l.ss += (l.ssT - l.ss) * kS;
+    if (l.wyT !== undefined) l.wy += clamp(l.wyT - l.wy, -14 * dt, 14 * dt);      // этап 17: общий поворот таза (an.pY) уже плавный; без «через спину»
+    if (l.gait) { gw += l.w; gs += l.w * l.stride * l.ss; if (!gt || l.w > gt.w) gt = l; } }
+  { const tp = L[L.length - 1]; an.strideS = tp ? +(tp.ss || 1).toFixed(2) : 1; an.legYaw = tp ? +(tp.wy || 0).toFixed(2) : 0; }
   if (gt && gs > 0) { const dg = MV.clips[gt.name].dur, fq = clamp(sp / (gs / gw) * dg, RATE_LO, RATE_HI) / dg; an.gph = ((an.gph || 0) + dt * fq) % 1; }
   for (const l of L) { const c = MV.clips[l.name];
     if (l.gait) { l.t = (((an.gph + c.ph - (l.mirror ? .5 : 0)) % 1) + 1) % 1 * c.dur; continue; }
     l.t += dt * (l.rate || 1); if (l.loop) l.t %= c.dur; else l.t = Math.min(l.t, c.dur); }
   for (let i = L.length - 1; i >= 0; i--) if (L[i].target === 0 && L[i].w < .02) L.splice(i, 1);
   // запись эпизода
-  let actS = null, actW = 0, upper = false;
+  let actS = null, actW = 0, lowK = 1;
   const a = an.act;
   if (a) {
     let c = MV.clips[a.name];
     if (a.tMax !== undefined && typeof ball !== 'undefined' && ball.t0 > a.wall) {   // упор, а мяч уже ушёл без позы удара — доиграть удар
       a.tMax = undefined; a.persist = true; a.hold = false; a.fadeOut = false; a.moveOut = true; a.minT = (c.hit || c.dur * .45) + .1; a.rate = 1;
-      if (Math.hypot(ball.tx - ball.fx, ball.ty - ball.fy) > 20) an.kick = {dir: Math.atan2(ball.tx - ball.fx, ball.ty - ball.fy), until: now + 450};
+      if (Math.hypot(ball.tx - ball.fx, ball.ty - ball.fy) > 20) an.kick = {dir: Math.atan2(ball.tx - ball.fx, ball.ty - ball.fy), until: now + 450, lim: kickLim(sp)};
     }
     if (a.afterT !== undefined && a.t >= a.afterT) { a.rate = a.after; a.afterT = undefined; }   // нырок: поза логики кончилась — доигрывает падение и подъём
     a.t += dt * (a.boostTo !== undefined && a.t < a.boostTo ? a.boost : a.rate);
     if (a.loop) a.t %= c.dur;
     if (a.tMax !== undefined) a.t = Math.min(a.t, a.tMax);
-    let end = !a.loop && a.t >= c.dur;
+    let end = !a.loop && a.t >= (a.tEnd !== undefined ? a.tEnd : c.dur);
     const low = a.lie && sampleH(c, Math.min(a.t, c.dur), _v2).y < c.hipsY * .7;   // лежит / встаёт — запись не обрываем
     if (end && a.lie && low && a.name !== 'standing_up' && MV.clips.standing_up) {   // запись кончилась лёжа (бросок вперёд) — встаёт
       a.name = 'standing_up'; a.t = 0; a.rate = 1.4; a.rm = 0; a.rmOutT = undefined; a.mirror = false; a.pz = 'getup'; c = MV.clips.standing_up; end = false; }
@@ -353,12 +555,24 @@ export function animate(C, f, p, F3, now, dt) {
     if (a.moveOut && sp > 2.2 && a.t > a.minT && !low) a.fadeOut = true;          // побежал после удара — запись уступает бегу
     a.w = a.fadeOut ? a.w - dt / .22 : Math.min(1, a.w + dt / .1);
     if (a.w <= 0) an.act = null;
-    else { actS = {name: a.name, t: Math.min(a.t, c.dur), mirror: a.mirror, rm: a.rmOutT !== undefined && a.t > a.rmOutT ? a.rm * (1 - sm((a.t - a.rmOutT) / Math.max(.01, c.dur - a.rmOutT))) : a.rm, loop: a.loop}; actW = sm(a.w); upper = a.upper === true || (a.upper === 'moving' && sp > .9); }
+    else { actS = {name: a.name, t: Math.min(a.t, c.dur), mirror: a.mirror, rm: a.rmOutT !== undefined && a.t > a.rmOutT ? a.rm * (1 - sm((a.t - a.rmOutT) / Math.max(.01, c.dur - a.rmOutT))) : a.rm, loop: a.loop, wy: WARP_ON ? an.pY || 0 : 0}; actW = sm(a.w);
+      /* этап 17: «только верх тела на ходу» — плавно и с запасом по скорости. Раньше жест во весь рост и «ноги идут сами» переключались за один
+         кадр на 0,9 м/с: таз и ноги перескакивали между позой жеста и шагом (замер: хлопок, приём мяча, «схватился за голову») */
+      const upT = a.upper === true ? 1 : a.upper === 'moving' || a.walk ? ((a.upM = a.upM ? sp > .6 : sp > 1) ? 1 : 0) : 0;
+      a.upK = a.upK === undefined ? upT : a.upK + clamp(upT - a.upK, -dt / .3, dt / .3);
+      lowK = 1 - sm(a.upK); }
   }
-  pose(f, L, actS, actW, upper);
+  pose(f, L, actS, actW, lowK);
 }
 const sm = x => { x = clamp(x, 0, 1); return x * x * (3 - 2 * x); };
+const KICK_IN = .1;                         // удар без упора: сколько секунд записи до касания нога проходит за 0,06 с
 function startAct(f, pz, pd, gk, sp, now, prevPz, p) {
+  const an = f.an, old = an.act, ow = old ? old.w : 0, on = old && old.name, ot = old ? old.t : 0;
+  startAct0(f, pz, pd, gk, sp, now, prevPz, p);
+  const a = an.act;
+  if (a && a !== old && ow > .3 && (a.name !== on || Math.abs(a.t - ot) > .05)) snapPose(f, a.pz === 'kick' || a.pz === 'pass' ? SNAP_KICK : SNAP_MS);
+}
+function startAct0(f, pz, pd, gk, sp, now, prevPz, p) {
   const an = f.an;
   if (pz === 'down' || pz === 'roll' || pz === 'hurt') {
     const first = !prevPz || !/^(down|roll|hurt)$/.test(prevPz);
@@ -386,35 +600,52 @@ function startAct(f, pz, pd, gk, sp, now, prevPz, p) {
   if (prevPlant) name = prevPlant.name;
   if (spec.loop && an.act && an.act.name === name && an.act.pz === pz && !an.act.hold) { an.act.fadeOut = false; return; }   // та же петля (вратарь с мячом в руках) — не с начала
   const c = MV.clips[name]; if (!c) return;
-  const A = {persist: !!spec.persist, name, t: 0, rate: 1, w: an.act && !an.act.fadeOut ? an.act.w : 0, rm: spec.rm || 0, upper: spec.upper, loop: !!spec.loop, mirror: false, pz, minT: 0,
+  const A = {persist: !!spec.persist, name, t: 0, rate: 1, w: an.act && !an.act.fadeOut ? an.act.w : 0, rm: spec.rm || 0, upper: spec.upper, walk: !!spec.walk, loop: !!spec.loop, mirror: false, pz, minT: 0,
     hold: !!spec.hold, keep: !!spec.keep};
   if (spec.keep && an.act && an.act.keep) A.w = an.act.w;
   if (name === 'defend_run_tackle') A.rm = .35;      // долгий путь таза записи (4–8 м) — фигуру ведёт логика
   if (name === 'gk_dive_run') A.rm = .1;             // 08.12: бросок вперёд кончается лёжа, дальше — «встаёт» без пути таза: большой путь возвращался скачком
   const ms = pd ? Math.max(120, pd.until - pd.t0) : 600;
-  if (spec.plant) {                                   // упор перед ударом: запись удара с начала — касание придётся на конец упора
-    const hit = c.hit || c.dur * .45; A.rate = clamp(hit / (ms / 1000), .6, 1.8); A.hold = true;
+  if (spec.plant) {                                   // упор перед ударом: запись удара — касание придётся на конец упора
+    /* этап 17: замах идёт почти со скоростью записи и к концу упора приходит за 0,06 с до касания. Раньше запись шла с начала (до ×1,8) и при
+       коротком упоре (0,15 с — так у большинства пасов) не успевала: к удару её время перескакивало на 0,1 с — таз, бедро и голень
+       за один кадр на 26°, 42° и 50° (замер: 40 пасов из 55). Теперь при коротком упоре запись начинается не с начала, а ближе к касанию. */
+    const hit = c.hit || c.dur * .45, tM = Math.max(0, hit - .06), s = ms / 1000;
+    A.rate = clamp(tM / s, .6, 1.3); A.t = Math.max(0, tM - s * A.rate); A.hold = true;
   } else if (spec.hit) {                             // удар: касание — в момент удара логики
-    const hit = c.hit || c.dur * .45;
-    if (prevPlant && prevPlant.name === name) { A.t = Math.max(prevPlant.t, hit - .06); A.w = prevPlant.w; A.mirror = prevPlant.mirror; }   // не позже чем за 0,06 с до касания
-    else if (spec.style) { A.t = Math.max(0, hit - .15); A.boost = 2.5; A.boostTo = hit; }   // этап 5: видно, как нога идёт к мячу (0,15 с записи за 0,06 с), касание — так же через 0,06 с
+    const hit = spec.hitAt !== undefined ? spec.hitAt : c.hit || c.dur * .45;
+    const lead = spec.at !== undefined && pd ? clamp((pd.t0 + spec.at * (pd.until - pd.t0) - now) / 1000, .06, 1) : 0;   // сколько до касания по логике
+    if (prevPlant && prevPlant.name === name) {       // удар после упора — с того же места записи; до касания не дольше 0,06 с (как без упора)
+      A.t = Math.max(prevPlant.t, hit - KICK_IN); A.w = prevPlant.w; A.mirror = prevPlant.mirror;
+      if (A.t < hit - .065) { A.boost = (hit - A.t) / .06; A.boostTo = hit; } }
+    /* этап 5: видно, как нога идёт к мячу, касание — так же через 0,06 с. Этап 17: за эти 0,06 с проходит 0,1 с записи, а не 0,15 —
+       при ×2,5 таз и бедро бьющего поворачивались быстрее, чем может человек (замер: 14 и 21 рад/с при пределе 9 и 16) */
+    else if (lead) { A.t = Math.max(0, hit - lead * (spec.rate || 1));
+      /* до касания по логике дольше, чем длится замах записи («с лёта»: 0,32 с против 0,26 с) — замах идёт чуть медленнее, а не кончается раньше,
+         чем прилетел мяч; после касания — с обычной скоростью */
+      if (!spec.rate && hit < lead) { A.rate = Math.max(.7, hit / lead); if (!spec.after) { A.afterT = hit; A.after = 1; } } }
+    else if (spec.style) { A.t = Math.max(0, hit - KICK_IN); A.boost = KICK_IN / .06; A.boostTo = hit; }
     else A.t = Math.max(0, hit - (spec.lead || .06));
     if (spec.rate) A.rate = spec.rate;
     A.moveOut = !spec.persist; A.minT = hit + .1;
+    if (spec.lie) { A.lie = true; A.moveOut = true; }
+    if (spec.after) { A.afterT = hit; A.after = spec.after; }
   } else if (spec.fit) A.rate = clamp(c.dur / (ms / 1000), .6, 2);
   if (spec.rate) A.rate = spec.rate;
   if (spec.from) A.t = c.dur * spec.from;                       // шаг 6д: сразу в позе (врач на колене, фотограф)
   if (spec.moveOut) { A.moveOut = true; A.minT = Math.max(A.minT, .35); }
   if (pz === 'feint' && p && p.fdir !== undefined) {           // финт: в сторону ухода (логика — feint.dir; обводка — от соперника)
-    const lxs = p.fdir * Math.cos(f.yaw + f.an.yawAdd), cdx = c.dh[0] || 1; A.mirror = Math.sign(lxs) !== Math.sign(cdx); A.hold = false; A.ts = A.t; return void (an.act = A);
+    const lxs = p.fdir * Math.cos(f.yaw + f.an.yawAdd), cdx = c.dh[0] || 1; A.mirror = Math.sign(lxs) !== Math.sign(cdx); A.hold = false;
+    const mk = c.marks || {}; if (mk.in !== undefined) A.t = mk.in; if (mk.out !== undefined) A.tEnd = Math.min(c.dur, mk.out);   // этап 17: само движение финта (без разбега и выхода записи)
+    A.moveOut = true; A.minT = A.t + .3; A.ts = A.t; return void (an.act = A);
   }
   if (spec.plant) { A.tMax = Math.max(0, (c.hit || c.dur * .45) - .06); A.wall = performance.now(); }   // упор: замах и стоит — удар доигрывает поза удара или вылет мяча
-  if (spec.style && !gk && p && typeof ball !== 'undefined') {
+  if ((spec.style || spec.foot) && !gk && p && typeof ball !== 'undefined') {
     /* этап 5: бьёт той ногой, с чьей стороны мяч (запись — зеркалом; замер: стопа в момент удара в среднем 0,45–0,6 м от мяча),
        и корпус — к цели удара, если мяч уже летит (поза удара и вылет мяча логика ставит в одном кадре) */
     if (!prevPlant) { const th = f.root.rotation.y, dX = ball.x - p.x, dY = ball.y - p.y, bx = dX * Math.cos(th) - dY * Math.sin(th);
       const foot = (c.marks && c.marks.foot) || KICK_FOOT[name] || 'R', want = bx > 1.3 ? 'L' : bx < -1.3 ? 'R' : foot; A.mirror = want !== foot; }
-    if (pz !== 'plant' && performance.now() - (ball.t0 || 0) < 150 && Math.hypot(ball.tx - ball.fx, ball.ty - ball.fy) > 20) an.kick = {dir: Math.atan2(ball.tx - ball.fx, ball.ty - ball.fy), until: now + 450};
+    if (spec.style && pz !== 'plant' && performance.now() - (ball.t0 || 0) < 150 && Math.hypot(ball.tx - ball.fx, ball.ty - ball.fy) > 20) an.kick = {dir: Math.atan2(ball.tx - ball.fx, ball.ty - ball.fy), until: now + 450, lim: kickLim(sp)};
   }
   if (spec.side && pd) {                              // прыжок вратаря: в сторону удара (dir — по x поля), запись — зеркалом при надобности
     const want = pd.dir || 1, lxs = want * Math.cos(f.yaw), cdx = c.dh[0];
@@ -444,6 +675,9 @@ const F_REF = {down: false, active: false, v: 0, pz: null};
    и сохраняет мяч; разворот с мячом (soccer_spin) — резкий поворот курса владельца > 120° за 0,4 с; приём — мяч пришёл к
    игроку (holder сменился на него): низом — receive_soccerball, выше колена — chest_receive. Выбор записи — по зерну фигуры и
    времени момента (у двух менеджеров движение в 2D тоже своё, общего зерна у сцены нет — это деталь клиента). */
+/* этап 17 (23.12): запись финта — только когда владелец мяча стоит или идёт шагом (FEINT_V). Замер: 4 финта в минуту, почти все на бегу
+   2–6 м/с — запись «на месте» (0,2–1 м пути за 1–2 с) играла на бегущем игроке, и он ехал по газону, стоя к ходу боком или спиной; на бегу
+   финт показывают сам мяч и смена хода. «Волчок» (оборот на 360°) играл 2,4 раза в минуту — теперь только на настоящем развороте и редко. */
 const F_EV = {f: null};
 function visualEvents(f, p, an, isHolder, sp, lx, lz, now, K, gk) {
   const busy = an.act && !an.act.fadeOut && an.act.w > .2;
@@ -453,13 +687,15 @@ function visualEvents(f, p, an, isHolder, sp, lx, lz, now, K, gk) {
   }
   if (!isHolder) { an.turnRef = null; return; }
   if (p.feint && p.feint.until > now && an.feintTok !== p.feint) {             // финт логики (feint.dir: −1/1 по x поля)
-    an.feintTok = p.feint; p.fdir = p.feint.dir || 1; startAct(f, 'feint', null, gk, sp, now, null, p); return;
+    an.feintTok = p.feint; if (sp < FEINT_V) { p.fdir = p.feint.dir || 1; startAct(f, 'feint', null, gk, sp, now, null, p); } return;
   }
   if (busy || sp < 1.2 || (an.lastFeint || 0) + 1800 > now) return;
   // разворот с мячом
   const yaw = f.yaw; if (!an.turnRef || now - an.turnRef.t > 400) an.turnRef = {t: now, y: yaw};
   const dy = Math.abs(Math.atan2(Math.sin(yaw - an.turnRef.y), Math.cos(yaw - an.turnRef.y)));
-  if (dy > 2.1) { an.lastFeint = now; an.turnRef = null; startAct(f, 'spin', null, gk, sp, now, null, p); return; }
+  if (dy > 2.1) { an.lastFeint = now; an.turnRef = null;
+    if (sp > 1.8 && Math.abs(now - (an.lastSpin || -1e9)) > SPIN_GAP) { an.lastSpin = now; startAct(f, 'spin', null, gk, sp, now, null, p); } return; }
+  if (sp >= FEINT_V) return;
   // обводка: соперник впереди по ходу
   if (typeof players === 'undefined') return;
   const fx = Math.sin(yaw), fz = Math.cos(yaw);
@@ -468,16 +704,28 @@ function visualEvents(f, p, an, isHolder, sp, lx, lz, now, K, gk) {
     const dx = (q.x - p.x) * K, dz = (q.y - p.y) * K, d = Math.hypot(dx, dz); if (d < 1.2 || d > 2.6) continue;
     const ahead = (dx * fx + dz * fz) / d; if (ahead < .7) continue;
     an.lastFeint = now; p.fdir = (dx * Math.cos(yaw) - dz * Math.sin(yaw)) > 0 ? -1 : 1;     // уходит в сторону от соперника
-    startAct(f, ((f.seed >>> 3) + Math.floor(now / 997)) % 3 === 0 ? 'spin' : 'feint', null, gk, sp, now, null, p); return;
+    startAct(f, 'feint', null, gk, sp, now, null, p); return;
   }
 }
-/* взгляд: голова и шея поворачиваются к мячу (до ~60°), когда фигура не в эпизоде — после позы, по миру */
+/* взгляд: голова и шея поворачиваются к мячу (до ~60°), когда фигура не в эпизоде — после позы, по миру.
+   23.12: голова поворачивается не быстрее LOOK.v (раньше — мгновенно: мяч за спиной переходил с одного плеча на другое, и голова перескакивала на 120°);
+   мяч сбоку-сзади — голова до упора в его сторону; совсем за спиной (дальше LOOK.back) — смотрит вперёд и раз в 2–4 с оглядывается через то же плечо.
+   Вызывать только на свежую позу (m3d.js, f.posed): поворот накладывается поверх неё. */
+const LOOK = {max: 1.05, back: 2.0, seam: 2.6, v: 4.5};
 const _qY = {q: null}, _wq = {a: null, b: null};
-export function lookAt(C, f, tx, tz, w) {
-  if (!(w > .01) || !f.bones.Head || !f.bones.Neck) return;
+export function lookAt(C, f, tx, tz, w, now) {
+  if (!f.bones.Head || !f.bones.Neck) return;
   const T3 = C.THREE; if (!_qY.q) { _qY.q = new T3.Quaternion(); _wq.a = new T3.Quaternion(); _wq.b = new T3.Quaternion(); }
-  const by = f.root.rotation.y, a = Math.atan2(tx - f.root.position.x, tz - f.root.position.z);
-  const rel = clamp(Math.atan2(Math.sin(a - by), Math.cos(a - by)), -1.05, 1.05) * w;
+  const an = f.an || (f.an = {}), by = f.root.rotation.y, a = Math.atan2(tx - f.root.position.x, tz - f.root.position.z);
+  const off = Math.atan2(Math.sin(a - by - (f.upYaw || 0)), Math.cos(a - by - (f.upYaw || 0))), ab = Math.abs(off);
+  if (ab < LOOK.seam || !an.lookSide) an.lookSide = off < 0 ? -1 : 1;                  // у самого затылка сторона не меняется
+  let tgt = ab <= LOOK.max ? off : an.lookSide * LOOK.max;
+  an.lookBk = ab > (an.lookBk ? LOOK.back - .3 : LOOK.back);                           // с запасом: у границы голова не кивает туда-сюда
+  if (an.lookBk) { const per = 2300 + (f.seed >>> 4) % 1500; if ((now + (f.seed >>> 6) % 3000) % per > 750) tgt = 0; }
+  tgt *= w;
+  const gap = now - (an.lookT === undefined ? -1e9 : an.lookT); an.lookT = now;
+  an.lookR = gap > 400 || gap < 0 || an.lookR === undefined ? tgt : an.lookR + clamp(tgt - an.lookR, -LOOK.v * gap / 1000, LOOK.v * gap / 1000);
+  const rel = an.lookR;
   if (Math.abs(rel) < .02) return;
   f.root.updateMatrixWorld(true);
   for (const [b, k] of [[f.bones.Neck, .4], [f.bones.Head, .6]]) {
