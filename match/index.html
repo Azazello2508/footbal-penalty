@@ -882,7 +882,8 @@ function recTick(now) {               // пишет и во время повт�
   const ps = [];
   for (const k in players) { const p = players[k]; ps.push([k, p.x, p.y, p.ang || 0, p.vx || 0, p.vy || 0, p.stride || 0, p.pose && now < p.pose.until ? p.pose.k : null, p.pose ? p.pose.dir || 0 : 0,
     p.pose && p.pose.t0 !== undefined && now < p.pose.until ? poseK(p, now) : null]); }   // доля позы: эффектный удар и на повторе тот же
-  REC.buf.push({at: now, bx: ball.x, by: ball.y, bh: ball.h, bk: ball.kind, rx: ref.x, ry: ref.y, ps});   // bk — вид удара (для следа на повторе)
+  const sb = shownLive();                 // на повторе мяч идёт так же, как шёл на экране
+  REC.buf.push({at: now, bx: sb.x, by: sb.y, bh: ball.h, bk: ball.kind, rx: ref.x, ry: ref.y, ps});   // bk — вид удара (для следа на повторе)
   while (REC.buf.length && now - REC.buf[0].at > 7000) REC.buf.shift();
 }
 function startReplay(a, goalAt, into) {
@@ -1003,7 +1004,9 @@ function tvTick(now) {
     const a = curAct, t = Math.hypot(ball.tx - goalOf(0).x, ball.ty - goalOf(0).y) < Math.hypot(ball.tx - goalOf(1).x, ball.ty - goalOf(1).y) ? 0 : 1;
     if (a && ['goal', 'save', 'miss'].includes(a.a) && a.t === t && !a._shot) {
       a._shot = true;
-      const len = Math.hypot(ball.tx - ball.fx, ball.ty - ball.fy), sh = {a, k: a.a, t, x: ball.fx, y: ball.fy, tx: ball.tx, ty: ball.ty,
+      // удар мимо летит дальше лицевой (до щитов, на трибуну): для плашки, повтора и карты ударов — точка, где он пересёк лицевую
+      const gy = goalOf(t).y, kl = clamp((gy - ball.fy) / ((ball.ty - ball.fy) || 1), 0, 1);
+      const len = Math.hypot(ball.tx - ball.fx, ball.ty - ball.fy), sh = {a, k: a.a, t, x: ball.fx, y: ball.fy, tx: lerp(ball.fx, ball.tx, kl), ty: lerp(ball.fy, ball.ty, kl),
         at: ball.t0, end: ball.t0 + ball.d, half: (shown || S).minute > 30 ? 2 : 1, over: ball.arc > 20,
         kmh: clamp(Math.round(len * U2M / (ball.d / 1000) * 3.6), 40, 140), xg: xgOf(ball.fx, ball.fy, t, a.how, (ball.h0 || 0) > 8)};
       sh.near = sh.k === 'miss' && (sh.over ? Math.abs(sh.tx - W / 2) < 24 : Math.abs(sh.tx - W / 2) < 95);
@@ -1118,10 +1121,70 @@ function showMap() {                                      // карта удар
    не зависят — только показ. Поле 840 единиц ≈ 40 м: рывок ~8 м/с, пас ~14 м/с, удар ~25 м/с. */
 const SPD = {walk: 45, jog: 95, run: 135, sprint: 170};
 const BALL_AIR = .3;                        // показ мяча верхом: какую долю скорости он теряет в полёте
-const BALL_ROLL = .5;                       // показ паса по газону: какую долю начальной скорости мяч теряет к приёму
-function shownBall() {                      // где мяч на экране (2D и 3D): в пасе по газону — с настоящим торможением, иначе — как в логике
-  const on = ball.soT && performance.now() - ball.soT < 60 && !holder;
-  return on ? {x: ball.x + ball.sox, y: ball.y + ball.soy} : ball;
+/* показ паса по газону (BALL_SHOW, 23.12 — слово владельца после матча: «мяч просто останавливается на траве, не катится»).
+   Замер на четырёх матчах: между эпизодами мяч 15 раз в минуту доезжал до точки паса и вставал там один — в трети пасов адресат
+   ещё не добежал (он подходит к точке, сбрасывая ход), и мяч ждал его в среднем 0,7 с. Логику паса не трогаем (от неё темп игры,
+   роли и эпизоды бота) — меняем показ: на экране мяч идёт не в точку, а к адресату — туда, где тот будет, когда мяч доедет;
+   приходит в ногу, и дальше едет с игроком до точки, где мяч отдаёт логика. Ход почти ровный: roll — какую долю скорости мяч
+   теряет за время паса (настоящий пас на 8 м теряет мало; останавливает его касание игрока), floor — ниже какой доли не падает,
+   feet — на сколько мяч впереди ноги, lead — упреждение по ходу адресата, blend — за сколько мс показ сходится с логикой.
+   ?ballshow=0 — как было (пас в точку). Проверка — «мяч один не лежит» в tools/sim/scene_human_check.py */
+const BALL_SHOW = {on: new URLSearchParams(location.search).get('ballshow') !== '0', roll: .2, floor: .6, feet: 7, lead: .9, blend: 70};
+const BALL_ROLL = .5;                       // (при ?ballshow=0) показ паса по газону: какую долю начальной скорости мяч теряет к приёму
+function shownLive() {                      // где мяч на экране (2D и 3D): логика плюс сдвиг показа (пас по газону, мяч верхом)
+  return ball.soT && performance.now() - ball.soT < 250 && (ball.sox || ball.soy) ? {x: ball.x + ball.sox, y: ball.y + ball.soy} : ball;
+}
+function shownBall() { return replay && replay.cur ? ball : shownLive(); }   // на повторе — как записано (в записи уже показанный мяч)
+function ballShowTick(now) {                // раз в кадр, когда место мяча по логике уже посчитано
+  const hp = holderP();                     // свежий: мяч могли отдать игроку в этом же кадре
+  const sh = ball.sh || (ball.sh = {at: now, x: ball.x, y: ball.y, v: 0, a: 0, vf: 0, seen: -1, meet: false, got: false, k: null, air: 0});
+  const el = clamp((now - sh.at) / 1000, 0, .1); sh.at = now;
+  const free = !hp && ref.job !== 'carry' && !(throwIn && throwIn.at);
+  let dtb = el;
+  if (free && sh.seen !== ball.t0) {       // новый полёт мяча: с адресатом и по газону — показываем «к игроку»
+    sh.seen = ball.t0; sh.got = false; sh.k = ball.recv || null;
+    sh.meet = BALL_SHOW.on && !!ball.recv && !(ball.arc > 4) && !ball.cv && !ball.next && now - ball.t0 < 400;   // по газону и низкий прострел
+    if (sh.meet) {
+      const L = Math.hypot(ball.tx - ball.fx, ball.ty - ball.fy), T = Math.max(.06, ball.d / 1000);
+      sh.x = ball.fx + (ball.sox || 0); sh.y = ball.fy + (ball.soy || 0);       // с того места, где мяч показан сейчас
+      sh.v = L / T / (1 - BALL_SHOW.roll / 2); sh.a = sh.v * BALL_SHOW.roll / T; sh.vf = sh.v * BALL_SHOW.floor;
+      dtb = clamp((now - ball.t0) / 1000, 0, .1);                                // сколько он уже в пути
+    }
+  }
+  const r = sh.meet && free && sh.seen === ball.t0 && ball.recv === sh.k && !ball.next ? players[sh.k] : null;
+  if (r) {
+    if (!sh.got) {
+      // точка встречи: адресат идёт к точке паса (и дальше неё не уходит); мяч катится туда, где он будет
+      const dr = Math.hypot(ball.tx - r.x, ball.ty - r.y), vr = Math.hypot(r.ux || 0, r.uy || 0);
+      let mx = r.x, my = r.y;
+      for (let i = 0; i < 2 && dr > 1; i++) {
+        const go = Math.min(dr, vr * BALL_SHOW.lead * Math.hypot(mx - sh.x, my - sh.y) / Math.max(sh.v, 1));
+        mx = r.x + (ball.tx - r.x) / dr * go; my = r.y + (ball.ty - r.y) / dr * go;
+      }
+      const dx = mx - sh.x, dy = my - sh.y, dist = Math.hypot(dx, dy), stop = BALL_SHOW.feet * PS, move = sh.v * dtb;
+      if (dist - stop <= move) { sh.got = true; if (dist > stop) { sh.x = mx - dx / dist * stop; sh.y = my - dy / dist * stop; } }   // дошёл до ноги — его остановило касание
+      else { sh.x += dx / dist * move; sh.y += dy / dist * move; }
+      sh.v = Math.max(sh.vf, sh.v - sh.a * dtb);
+    }
+    if (sh.got) {                           // принял: мяч у ноги и едет с игроком — по ходу к точке, а на месте — перед корпусом, как у владельца
+      const dr = Math.hypot(ball.tx - r.x, ball.ty - r.y), a = dr > 8 ? Math.atan2(ball.ty - r.y, ball.tx - r.x) : r.ang !== undefined ? r.ang : 0;
+      const f = 1 - Math.exp(-dtb / .07);
+      sh.x += (r.x + Math.cos(a) * BALL_SHOW.feet * PS - sh.x) * f; sh.y += (r.y + Math.sin(a) * BALL_SHOW.feet * PS - sh.y) * f;
+    }
+    ball.sox = sh.x - ball.x; ball.soy = sh.y - ball.y; ball.soT = now;
+  } else if (sh.air === now) { sh.x = ball.x + ball.sox; sh.y = ball.y + ball.soy; }   // мяч верхом: сдвиг уже посчитан
+  else if (hp && ball.gt && now - ball.gt < ball.gd && (ball.sox || ball.soy)) {
+    // только что принял: по логике мяч ещё «доезжает» до ноги из точки паса, а на экране он уже у ноги — едет с игроком и плавно
+    // сходится с логикой (без этого мяч на миг нырял бы назад, к точке паса)
+    if (sh.hk !== holder || sh.ht !== ball.gt) { sh.hk = holder; sh.ht = ball.gt; sh.rx = sh.x - hp.x; sh.ry = sh.y - hp.y; }
+    const w = clamp((now - ball.gt) / ball.gd, 0, 1) ** 3;
+    sh.x = lerp(hp.x + sh.rx, ball.x, w); sh.y = lerp(hp.y + sh.ry, ball.y, w);
+    ball.sox = sh.x - ball.x; ball.soy = sh.y - ball.y; ball.soT = now;
+  } else if (ball.sox || ball.soy) {       // остальное (новый удар, мяч ничей): показ плавно сходится с логикой
+    const f = Math.exp(-el / (BALL_SHOW.blend / 1000)); ball.sox *= f; ball.soy *= f; ball.soT = now;
+    if (Math.hypot(ball.sox, ball.soy) < .5) ball.sox = ball.soy = 0;
+    sh.x = ball.x + ball.sox; sh.y = ball.y + ball.soy;
+  }
 }
 const V_TOP = 190;                         // предел скорости игрока, ед./с (~8,7 м/с), с любыми надбавками
 let holder = null;                     // ключ игрока, у которого мяч в ногах
@@ -1171,6 +1234,112 @@ function shotKind(sh, to, r0) {               // какой удар выбра�
 function curlCv(to, l) {                  // закрутка «банана»: мяч уходит наружу от ворот и заворачивает в угол
   const L = Math.hypot(to.x - ball.fx, to.y - ball.fy) || 1, nx = -(to.y - ball.fy) / L;
   return rnd(28, 38) * (l === 0 ? .8 : 1) * Math.sign(to.x - W / 2 || 1) * (Math.sign(nx) || 1);
+}
+/* Мяч ушёл за лицевую (23.12, слово владельца «мяч просто останавливается на траве»). Раньше удар мимо замирал в метре за линией,
+   удар «выше ворот» на экране пролетал под перекладиной и ложился в сетку, а вратарь шёл за мячом сквозь боковую сетку.
+   Теперь сетка ворот — преграда (NET), и у мяча за воротами три пути (to.out):
+     'stand' — выше ворот: над перекладиной в первые ряды трибуны (BEHIND.stand, ед. от лицевой), оттуда его бросают в площадь (ballBack);
+     'board' — мимо: до рекламных щитов (BEHIND.board) и отскок обратно в поле рядом с воротами;
+     'net'   — мимо под острым углом (мяч шёл бы за ворота): в боковую сетку снаружи, там и падает.
+   Размеры — как у 3D-стадиона (m3d_stadium.js: щиты в 2,8 м, нижний ярус с 5,45 м, подъём ряда .43 на .82; ворота 5,02 × 2 м,
+   сетка 1,3 м). Только показ: куда попал удар, решил сервер */
+const BEHIND = {board: 57, stand: [128, 158], back: .055};
+const NET = {w: 62, d: 31, pad: 6};       // полуширина ворот с сеткой и её глубина (с запасом на тело игрока), на сколько обходить угол
+function outTo(to, from, gy, back, over, r) {   // продолжить линию удара за лицевую: to меняется на месте (to.out — куда пришёл, to.outH — на какой высоте)
+  to.out = null; to.outH = 0;
+  const den = to.y - from.y, c = W / 2, side = Math.sign(to.x - c) || 1;
+  if (Math.abs(den) < 1 || (to.y - gy) * back <= 0) return 0;      // удар не за лицевую — не трогаем
+  const kL = (gy - from.y) / den;
+  if (!(kL > 0 && kL <= 1)) return 0;
+  if (over) {
+    const far = lerp(BEHIND.stand[0], BEHIND.stand[1], r), k = (gy + back * far - from.y) / den;
+    to.x = clamp(from.x + (to.x - from.x) * k, M - 50, W - M + 50); to.y = gy + back * far; to.out = 'stand';
+    return to.outH = Math.round((1.65 + Math.max(0, far / 21.92 - 5.45) * .524) / .0714);   // ряд трибуны и руки болельщика
+  }
+  postClear(to, from, gy, side);
+  const xb = from.x + (to.x - from.x) * (gy + back * BEHIND.board - from.y) / den;
+  if ((xb - c) * side < NET.w + 1) { to.x = c + side * (NET.w + 2); to.y = gy + back * lerp(8, 24, r); to.out = 'net'; return 0; }   // сходится к воротам — в боковую сетку
+  to.x = clamp(xb, M - 50, W - M + 50); to.y = gy + back * BEHIND.board; to.out = 'board';
+  return 0;
+}
+function postClear(to, from, gy, side) {   // мимо — значит мимо: лицевую мяч пересекает снаружи от штанги (side — с какой стороны от ворот)
+  const kL = (gy - from.y) / ((to.y - from.y) || 1), c = W / 2;
+  if (kL > 0 && kL <= 1 && (from.x + (to.x - from.x) * kL - c) * side < NET.w - 1) to.x = from.x + (c + side * (NET.w - 1) - from.x) / kL;
+}
+function curveOut(to) {                    // удар мимо с закруткой: дуга — наружу от ворот (как у «банана», curlCv); внутрь она завела бы мяч в створ
+  if (ball.cv) ball.cv = Math.abs(ball.cv) * (Math.sign(to.x - W / 2) || 1) * (Math.sign(ball.fy - to.y) || 1);
+}
+function netFall(to, back, r) {             // удар в боковую сетку: мяч вяз в ней на высоте (hEnd — при ударе) и падает рядом, а не замирает на газоне
+  const side = Math.sign(to.x - W / 2) || 1;
+  moveBall({x: to.x + side * lerp(5, 12, r), y: to.y - back * lerp(2, 7, 1 - r)}, 420, 1, 'out');
+}
+/* 2D: за линиями поля до трибун всего 26 ед., а мяч за воротами летит по меркам 3D-стадиона (щиты в 57–61 ед., первые ряды со 120).
+   Поэтому на 2D-картинке всё, что дальше 24 ед. за линией, сжато: щит — у края газона, ряды трибуны — в первых рядах нарисованной.
+   До 24 ед. (сетка ворот, отскок от штанги, аут) — без изменений. Только рисунок мяча и прицел камеры; 3D берёт настоящие места */
+const OUT2D = [[24, 24], [61, 28], [120, 36], [165, 61]];
+function sq2d(d) {
+  if (d <= OUT2D[0][0]) return d;
+  for (let i = 1; i < OUT2D.length; i++) if (d <= OUT2D[i][0] || i === OUT2D.length - 1) { const a = OUT2D[i - 1], b = OUT2D[i]; return a[1] + (d - a[0]) * (b[1] - a[1]) / (b[0] - a[0]); }
+}
+function out2d(p) {
+  const dx = p.x < M ? M - p.x : p.x > W - M ? p.x - (W - M) : 0, dy = p.y < M ? M - p.y : p.y > H - M ? p.y - (H - M) : 0;
+  if (dx <= OUT2D[0][0] && dy <= OUT2D[0][0]) return p;
+  return {x: p.x < M ? M - sq2d(dx) : p.x > W - M ? W - M + sq2d(dx) : p.x, y: p.y < M ? M - sq2d(dy) : p.y > H - M ? H - M + sq2d(dy) : p.y};
+}
+function overBar(gy, hEnd) {              // на лицевой мяч выше перекладины (30) с запасом — каким бы ударом ни били (с лёта, парашютом, броском с трибуны)
+  ball.hEnd = hEnd || 0;
+  const e = (gy - ball.fy) / ((ball.ty - ball.fy) || 1), md = ball.mode;
+  if (!(e > .02 && e < .98)) return;
+  const E = k => md === 'lin' ? k : md === 'out' ? 1 - (1 - k) ** 2 : md === 'roll' ? 1 - (1 - k) ** 3 : ease(k);   // доля пути к доле времени k (как в updatePlay)
+  const ks = [md === 'lin' ? e : md === 'out' ? 1 - Math.sqrt(1 - e) : md === 'roll' ? 1 - Math.cbrt(1 - e) : e < .5 ? Math.sqrt(e / 2) : 1 - Math.sqrt((1 - e) / 2)];
+  if (md === 'ease') ks.push((1 - Math.sqrt(1 - 2 * BALL_AIR * e * (1 - BALL_AIR / 2))) / BALL_AIR);   // на экране мяч верхом идёт ровнее логики (BALL_AIR) и лицевую пересекает позже
+  const KH = k => ball.pk ? (k < ball.pk ? k / ball.pk * .5 : .5 + (k - ball.pk) / (1 - ball.pk) * .5) : k;   // верх дуги сдвинут (штрафной над стенкой)
+  for (const k of ks) ball.arc = Math.max(ball.arc, (38 - ball.hEnd * E(k) - (ball.h0 || 0) * (1 - E(k))) / Math.sin(Math.PI * clamp(KH(k), .03, .97)));
+}
+function boardBounce(back, gy, r) {       // ударился в щит и отскочил обратно в поле, мимо ворот: катится и останавливается сам — вратарь подберёт его в поле
+  const c = W / 2, side = Math.sign(ball.x - c) || 1, u = Math.max(Math.abs(ball.x - c) + lerp(-6, 16, r), NET.w + 6);
+  kick();
+  moveBall({x: clamp(c + side * u, M + 6, W - M - 6), y: gy - back * lerp(5, 14, 1 - r)}, 700, 2, 'out');
+}
+function ballBack(d, r) {                  // мяч с трибуны бросают в площадь ворот команды d — над перекладиной, не сквозь сетку; вратарь идёт к нему
+  const sp = at(d, BEHIND.back, lerp(.42, .58, r)), gk = teamPlayers(d).find(q => q.gk);
+  moveBall(sp, 760, 30, 'ease'); overBar(goalOf(1 - d).y, 0);
+  if (gk) focus[key(gk.t, gk.s)] = {x: sp.x, y: sp.y, sp: 'jog'};
+}
+/* Сетка ворот — преграда и для игроков: путь за лицевую у ворот и обратно — в обход штанги, а не сквозь боковую сетку; внутрь ворот
+   (мяч в сетке после гола) — только через створ. Меняет лишь точку, куда игрок идёт сейчас (в координатах ворот: u — от центра,
+   v — глубина за лицевой) */
+function netCross(au, av, bu, bv) {          // отрезок пересекает боковую или заднюю сетку?
+  for (const w of [-NET.w, NET.w]) if ((au - w) * (bu - w) < 0) { const v = av + (w - au) / (bu - au) * (bv - av); if (v > 0 && v < NET.d) return true; }
+  if ((av - NET.d) * (bv - NET.d) < 0) { const u = au + (NET.d - av) / (bv - av) * (bu - au); if (Math.abs(u) < NET.w) return true; }
+  return false;
+}
+function netWay(p, T) {
+  for (const gy of [M, H - M]) {
+    const back = gy === M ? -1 : 1, pu = p.x - W / 2, pv = (p.y - gy) * back, tu = T.x - W / 2, tv = (T.y - gy) * back;
+    if ((pv <= 0 && tv <= 0) || !netCross(pu, pv, tu, tv)) continue;
+    const inB = (u, v) => Math.abs(u) < NET.w && v > 0 && v < NET.d, mouth = u => ({u: clamp(u, -NET.w + 12, NET.w - 12), v: -NET.pad});
+    let w;
+    if (inB(pu, pv)) w = mouth(pu);                                 // из ворот — через створ
+    else {
+      const q = inB(tu, tv) ? mouth(tu) : {u: tu, v: tv};          // в ворота — тоже через створ
+      // кратчайший путь в обход: начало, четыре угла сетки (с запасом pad), цель; ребро годится, если не пересекает сетку
+      const N = [{u: pu, v: pv}, {u: NET.w + NET.pad, v: -NET.pad}, {u: -NET.w - NET.pad, v: -NET.pad}, {u: NET.w + NET.pad, v: NET.d + NET.pad}, {u: -NET.w - NET.pad, v: NET.d + NET.pad}, q];
+      const D = [0, 1e9, 1e9, 1e9, 1e9, 1e9], via = [0, 0, 0, 0, 0, 0];      // via — первый шаг от начала
+      for (let it = 0; it < 5; it++) for (let i = 0; i < 6; i++) for (let j = 1; j < 6; j++) {
+        if (i === j || D[i] > 1e8 || netCross(N[i].u, N[i].v, N[j].u, N[j].v)) continue;
+        const d = D[i] + Math.hypot(N[i].u - N[j].u, N[i].v - N[j].v);
+        if (d < D[j] - .01) { D[j] = d; via[j] = i ? via[i] : j; }
+      }
+      w = N[via[5] || 5];
+    }
+    return {...T, x: W / 2 + w.u, y: gy + back * w.v};
+  }
+  return T;
+}
+function standCam(t, ms) {                // мяч на трибуне: камера не тянется за ним за край кадра — остаётся на воротах, куда его вернут
+  const g = goalOf(t), gk = teamPlayers(1 - t).find(q => q.gk);
+  camTo(clamp(cam.z, 1.4, 1.8), ms, () => gk ? {x: lerp(gk.x, g.x, .5), y: g.y + (t === 0 ? 46 : -46)} : g, undefined, true, cam.r);
 }
 function woodHit(pt) {                    // мяч в каркас ворот: звон и вспышка у штанги / перекладины
   kick(); fx.push({k: 'ring', x: pt.x, y: pt.y, vx: 0, vy: 0, r: 7, life: 300, t0: performance.now()});
@@ -1498,7 +1667,7 @@ function lobShot(a, sh, to) {             // парашют: вышедший в
   if (a.a === 'save' && gk) {              // сейв: дотягивается в прыжке назад — мяч ему над головой, а не за спину
     to.x = clamp(gk.x + epr(a, 'fin')(-6, 6), W / 2 - 46, W / 2 + 46); to.y = gk.y - back * 10;
   }
-  shoot(to, speed() > 1 ? 260 : 150, 66, false, sh, 'plain');    // медленно и высоко: d / (150 · 1,3) — около секунды (сцена догоняет — быстрее)
+  shoot(to, speed() > 1 ? 260 : to.out === 'stand' ? Math.max(150, dd(ball, to) / 1.3) : 150, 66, false, sh, 'plain');    // медленно и высоко: d / (150 · 1,3) — около секунды (сцена догоняет — быстрее; перебросил ворота, на трибуну — тоже около секунды)
   ball.kind = 'trick'; ball.cv = 0; ball.hEnd = a.a === 'save' ? 22 : a.a === 'miss' ? 34 : 6;   // мимо — над перекладиной
   label('🪂 Парашют!', 1300);
   if (!gk) return;
@@ -1646,6 +1815,8 @@ function buildUp(a, t, goal) {             // шаги подвода: пока 
   return steps;
 }
 const RUN_MAX = .24;                       // в «фоне» один игрок ведёт мяч не дальше этой доли поля — дальше только пас
+const WALL_CLEAR = 24;                     // штрафной: соперник ближе (~1,1 м) к мячу — удара ждут (стенка стоит в 1,5–3 м)
+const OFF_AHEAD = .7;                      // офсайд: линию защиты считают там, где бегущий к своим воротам окажется через столько секунд
 function ranOf(p) { return p && p.run0 !== undefined ? depthOf(p.t, p.y) - p.run0 : 0; }
 // подход к удару: прострел, стенка, вразрез, издали, обводка, контратака, добивание. F — бег игрока без мяча (снимается в конце)
 const LEADS = {
@@ -2012,19 +2183,25 @@ function quickMiss(a) {
   let side = rnd() < .5 ? -1 : 1;
   const to = v === 'sky' ? {x: g.x + side * rnd(8, 62), y: g.y + back * rnd(16, 26)} : v === 'near' ? {x: g.x + side * rnd(60, 74), y: g.y + back * rnd(16, 24)}
     : v === 'weak' ? {x: g.x + side * rnd(62, 90), y: g.y + back * 5} : {x: g.x, y: g.y};
+  const outR = rnd(), outR2 = rnd();
   const steps = [...quickLead(a), ...shotSteps(a, to, v === 'sky' ? 80 : v === 'slice' ? 30 : 10, undefined, () => {
+    if (v === 'sky' || v === 'near') { const s0 = shooter(a); if (s0) outTo(to, s0, g.y, back, v === 'sky', outR); return; }   // мимо: на трибуну, в щит или в боковую сетку (outTo)
     if (v !== 'slice') return;                 // срезка: мяч уходит за ближнюю к бьющему бровку, не долетев до лицевой
     const sh = shooter(a); side = sh && sh.x < W / 2 ? -1 : 1;
     to.x = side < 0 ? M - 11 : W - M + 11; to.y = clamp(lerp(sh ? sh.y : g.y, g.y, rnd(.4, .7)), M + 50, H - M - 50);
   }, () => {
     const gk = gkOf();
     if (gk) focus[kOf(gk)] = {x: clamp(lerp(gk.x, to.x, v === 'slice' ? .1 : .5), W / 2 - 60, W / 2 + 60), y: gk.y, sp: v === 'weak' ? 'jog' : 'run'};
-    if (v === 'sky') ball.hEnd = 28;
-    else if (v === 'near') ball.hEnd = rnd(3, 10);
+    if (v === 'sky') { if (to.out === 'stand') overBar(g.y, to.outH); else ball.hEnd = 28; }
+    else if (v === 'near') { const h = rnd(3, 10); if (!to.out) ball.hEnd = h; else curveOut(to); if (to.out === 'net') ball.hEnd = h + 3; }
     else if (v === 'slice') ball.cv = side * rnd(14, 22);
-    else { ball.d = Math.min(1350, ball.d * 1.7); ball.arc = 1; ball.cv = 0; crowdOoh(false); if (gk) { delete focus[kOf(gk)]; fetchBall(gk, true); ballFetch.quick = true; ballFetch.act = a; } }   // слабо: мяч катится мимо, трибуны вздыхают сразу, вратарь идёт забирать
+    else { ball.d = Math.min(1350, ball.d * 1.7); ball.arc = 1; ball.cv = 0; ball.mode = 'out'; crowdOoh(false); if (gk) { delete focus[kOf(gk)]; fetchBall(gk, true); ballFetch.quick = true; ballFetch.act = a; } }   // слабо: мяч катится мимо, трибуны вздыхают сразу, вратарь идёт забирать
   })];
-  steps.push({d: 450, poss: d, run: () => { label(SHOWS[v]); if (v !== 'weak') crowdOoh(v === 'near'); chanceReact('miss', a); }});
+  steps.push({d: 450, poss: d, run: () => { label(SHOWS[v]); if (v !== 'weak') crowdOoh(v === 'near'); chanceReact('miss', a);
+    if (to.out === 'board' && !holderP()) boardBounce(back, g.y, outR2);
+    if (to.out === 'net' && !holderP()) netFall(to, back, outR2);
+    if (v === 'slice' && !holderP()) moveBall({x: to.x + side * 14, y: to.y + Math.sign(to.y - ball.fy) * 8}, 520, 4, 'out');   // срезка: мяч приземлился за бровкой и ещё катится, а не встаёт как вкопанный
+    if (to.out === 'stand') standCam(a.t, 1500); }});
   steps.push({d: v === 'sky' ? 500 : 200, poss: d, run: () => {
     focus = {}; rh.last = null;                  // без передышки: игра сразу продолжается
     const gk = gkOf(), now = performance.now();
@@ -2036,7 +2213,7 @@ function quickMiss(a) {
       return;
     }
     restart = {t: d, until: now + 2600};         // соперники отходят, вратарь быстро вводит мяч
-    if (v === 'sky') { const sp = at(d, .055, rnd(.42, .58)); moveBall(sp, 760, 30, 'ease'); if (gk) focus[kOf(gk)] = {x: sp.x, y: sp.y, sp: 'jog'}; }   // мяч с трибуны возвращают в площадь
+    if (v === 'sky') ballBack(d, rnd());         // мяч с трибуны возвращают в площадь
     if (gk && holder !== kOf(gk)) { fetchBall(gk, true); ballFetch.quick = true; ballFetch.act = a; }   // quick — следующий эпизод от бота его не ждёт
   }});
   return steps;
@@ -2087,7 +2264,7 @@ function build(a) {
         focus = {}; crowd = null;
         if (a.w === 'start') kickoff(a.k || 0);
         else { restart = null; holder = null; ballFetch = acquire = null; ref.job = 'fetch'; ref.dest = CENTER; }   // свисток — судья забирает мяч и ставит на центр
-        if (a.w === 'start') { lightFlares(0, 3, 4200); lightFlares(1, 2, 4200); }      // стартовый свисток — фанаты зажигают
+        if (a.w === 'start') { lightFlares(0, 2, 4200); lightFlares(1, 1, 4200); }      // стартовый свисток — фанаты зажигают
       }});
       break;
     case 'goal': {
@@ -2111,7 +2288,7 @@ function build(a) {
         netHit = {x: into.x, y: into.y, t0: performance.now(), t: a.t};
         goalFlash(a.t, `${tag(a.t, a.s)} · ${a.score ? a.score[0] + ':' + a.score[1] : ''}`); scorerPlate(a);
         jump = {t: a.t, until: performance.now() + 4200, big: true};
-        lightFlares(a.t, 4 + Math.floor(rnd() * 3), 5200);
+        lightFlares(a.t, 3 + Math.floor(rnd() * 2), 5200);
         setTimeout(() => { if (S) startDrums(a.t, true); nextDrums = performance.now() + rnd(20000, 30000); }, 3200);   // после рёва — барабаны
         const r0 = cam.r, tg = performance.now();               // празднование крупно, камера медленно облетает героя
         if (celOn) camTo(CEL_Z, celD * speed(), () => { const s2 = shooter(a); return s2 ? {x: s2.x, y: s2.y - 14} : corner; }, undefined, true, r0);   // жест — крупным планом, без облёта
@@ -2162,14 +2339,15 @@ function build(a) {
       steps.push(...shotSteps(a, hit, pen ? 4 : 14, gk => { if (gk) { focus[key(gk.t, gk.s)] = hit; gkDive(gk, 900, Math.sign(hit.x - gk.x)); } },
         gk => {                                    // в досягаемости прыжка; вышел из ворот на навес — мяч ему в руки, а не за спину
           const outG = gk && Math.abs(gk.y - goalOf(a.t).y) > 34;
-          if (gk && dd(gk, goalOf(a.t)) < 90) hit.x = clamp(gk.x + rnd(-30, 30) * (outG ? .5 : 1), W / 2 - 46, W / 2 + 46);
+          if (gk && dd(gk, goalOf(a.t)) < 90) { const r = rnd(-30, 30) * (outG ? .5 : 1); hit.x = clamp(gk.x + (tip ? (a._xf ? 1 : -1) * Math.abs(r) : r), W / 2 - 46, W / 2 + 46); }   // переводит на угловой — ныряет в ту же сторону
           if (outG) hit.y = gk.y + (a.t === 0 ? -6 : 6);
         }));
       steps.push({d: 1100, poss: d, run: () => {
         const gk = teamPlayers(d).find(p => p.gk);
         label(pen ? '🧤 Вратарь отбил пенальти!' : (tip ? '🧤 Переводит на угловой! ' : a._gkOut ? '🧤 Вратарь на выходе! ' : catchIt ? '🧤 Вратарь ловит! ' : '🧤 Сейв! ') + (gk ? `№${gk.n} ${gk.nm}` : ''));
         haptic('medium'); jump = {t: d, until: performance.now() + 1600}; crowdOoh(pen || !catchIt); chanceReact('save', a);
-        if (tip) { const g = goalOf(a.t); moveBall({x: clamp(W / 2 + (a._xf ? 1 : -1) * rnd(70, 130), M + 6, W - M - 6), y: g.y + (a.t === 0 ? -18 : 18)}, 420, 16, 'out'); }   // кончиками пальцев — за лицевую
+        if (tip) { const g = goalOf(a.t), sd = a._xf ? 1 : -1, out = {x: W / 2 + sd * rnd(70, 130), y: g.y + (a.t === 0 ? -18 : 18)};   // кончиками пальцев — за лицевую,
+          postClear(out, ball, g.y, sd); out.x = clamp(out.x, M + 6, W - M - 6); moveBall(out, 420, 16, 'out'); }                             // мимо штанги, а не сквозь створ и сетку
         else if (catchIt && gk) { giveBall(gk); pose(gk, 'carry', 800); }             // прижал мяч к груди
         else if ((kp === 0 || a.parry) && !pen) {                                 // отбил перед собой — мяч скачет у ворот
           const out = {x: clamp(hit.x + rnd(-28, 28), M + 10, W - M - 10), y: hit.y + (a.t === 0 ? 1 : -1) * rnd(34, 58)}; moveBall(out, 460, 9, 'out');
@@ -2190,21 +2368,52 @@ function build(a) {
       if (wood === 'post') { to.x = W / 2 + side * 55; to.y = g.y; }
       else if (wood === 'bar') { to.x = g.x + rnd(-38, 38); to.y = g.y; }
       if (!setPiece) steps.push(...lead(a));
-      steps.push(...shotSteps(a, to, wood === 'bar' ? 8 : over ? 46 : 12, undefined, undefined, () => {
+      const outR = rnd(), outR2 = rnd();          // мимо каркаса: мяч летит дальше лицевой — на трибуну, в щит или в боковую сетку (outTo)
+      steps.push(...shotSteps(a, to, wood === 'bar' ? 8 : over ? 46 : 12, undefined, wood ? undefined : () => {
+        const sh = shooter(a); if (sh) outTo(to, sh, g.y, back, over, outR);
+      }, () => {
         if (wood) { ball.hEnd = wood === 'bar' ? 30 : rnd(4, 16); if (wood === 'bar') ball.arc = Math.min(ball.arc, 6); }   // к перекладине — набирая высоту
+        else if (to.out === 'stand') overBar(g.y, to.outH);            // выше ворот — над перекладиной, в ряды за воротами
+        else if (to.out) { curveOut(to); if (to.out === 'net') ball.hEnd = lerp(5, 14, outR2); }   // мимо штанги: закрутка — от ворот; в боковую сетку — на высоте
       }));
       const d = 1 - a.t, spot = at(d, .07, rnd(.4, .6)), gkOf = () => teamPlayers(d).find(p => p.gk);
-      steps.push({d: 900, run: () => {
-        if (wood) {                                 // от каркаса — за лицевую: удар от ворот, как решил бот
+      steps.push({d: () => to.out === 'stand' ? 420 : 900, run: () => {
+        if (to.out === 'board' && !holderP()) boardBounce(back, g.y, outR2);
+        if (to.out === 'net' && !holderP()) netFall(to, back, outR2);
+        if (to.out === 'stand') standCam(a.t, 1150);
+        if (wood) {                                 // от штанги — за лицевую мимо ворот; от перекладины — вниз и в поле, вратарь забирает (в сетке мяча не бывает)
           woodHit(to);
-          const out = wood === 'post' ? {x: to.x + side * rnd(18, 40), y: g.y + back * rnd(14, 24)} : {x: to.x + rnd(-20, 20), y: g.y + back * rnd(18, 28)};
+          const out = wood === 'post' ? {x: to.x + side * rnd(18, 40), y: g.y + back * rnd(14, 24)} : {x: to.x + rnd(-20, 20), y: g.y - back * rnd(18, 28) * 1.5};
           moveBall(out, wood === 'post' ? 360 : 440, wood === 'post' ? 5 : 9, 'out');
         }
         label(wood === 'post' ? '🥅 Штанга!' : wood === 'bar' ? '🥅 Перекладина!' : over ? '💨 Выше ворот!' : '💨 Мимо!'); crowdOoh(!over || !!wood); chanceReact('miss', a);
       }, poss: d});
-      if (fkShot && !wood) {                     // штрафной мимо — мяч вводят быстро, без долгого удара от ворот: время — живой игре
+      // улетел на трибуну — мяч бросают обратно в площадь (как в коротком показе «выше ворот»)
+      if (over && !wood) steps.push({d: () => to.out === 'stand' ? 760 : 0, poss: d, run: () => { if (to.out === 'stand' && !holderP()) ballBack(d, outR2); }});
+      if (fkShot && !wood) {        // штрафной мимо — мяч вводят быстро, без долгого удара от ворот: время — живой игре
         steps.push({d: 200, poss: d, run: () => { focus = {}; crowd = null; rh.last = null; restart = {t: d, until: performance.now() + 2600};
           const gk = gkOf(); if (gk && holder !== kOf(gk)) { fetchBall(gk, true); ballFetch.quick = true; ballFetch.act = a; } }});
+        break;
+      }
+      /* 23.12: сцена опаздывает (_late) — быстрый удар от ворот: запасной мяч бросают в площадь, вратарь сразу выбивает на партнёра,
+         который уходит вперёд. Полный показ (вратарь идёт за мячом, несёт, ставит, разбегается) — 5–6 с из 7 с эпизода: после углового
+         и удара мимо следующие минуты ждали начала по 19–22 с. Совсем без удара нельзя: следующий эпизод начинался с мяча у своей лицевой,
+         когда все ещё в штрафной после углового, — и нападающий вёл мяч через всё поле один */
+      if (a._late && !wood) {
+        let far = null;
+        steps.push({d: 0, max: 1500, poss: d, run: () => {
+          focus = {}; crowd = null; rh.last = null; ballFetch = null; holder = null; ball.recv = null; restart = {t: d, until: performance.now() + 5000};
+          moveBall(spot, clamp(dd(ball, spot) / 380 * 1000, 300, 900), Math.min(30, dd(ball, spot) * .12), 'ease'); overBar(goalOf(1 - d).y, 0);   // из-за ворот — над перекладиной, не сквозь сетку
+          const gk = gkOf(); if (gk) focus[kOf(gk)] = {...lerpPt(spot, goalOf(1 - d), 14 / Math.max(1, dd(spot, goalOf(1 - d)))), sp: 'run'};
+          far = teamPlayers(d, true).sort((x, y) => depthOf(d, y.y) - depthOf(d, x.y))[0] || null;      // самый дальний от своих ворот — ему и выбьют
+          if (far) focus[kOf(far)] = {...at(d, clamp(depthOf(d, far.y) + .2, .42, .56), clamp(xfOf(far.x), .22, .78)), sp: 'sprint'};
+        }, wait: now => { const gk = gkOf(); return !gk || (now - ball.t0 >= ball.d && dd(gk, spot) < 24); }});
+        steps.push({d: 700, poss: d, run: () => {
+          const gk = gkOf(); if (gk) delete focus[kOf(gk)];
+          if (far) delete focus[kOf(far)];
+          if (gk && far) windup(gk, far, 160, () => { holder = kOf(gk); passTo(far, 400); restart = null; });
+          else restart = null;
+        }});
         break;
       }
       // удар от ворот: вратарь сходит за мяч, несёт его в руках, ставит в площадь и выбивает партнёру
@@ -2484,7 +2693,10 @@ function build(a) {
       }, wait: () => !ballFetch});
       steps.push({d: 0, max: 3500, run: () => { if (taker) focus[key(taker.t, taker.s)] = {x: spot.x, y: spot.y, sp: 'jog'}; },
                   wait: () => !taker || dd(taker, spot) < 8});
-      steps.push({d: 1500, run: () => { placeBall(spot); if (taker) focus[key(taker.t, taker.s)] = lerpPt(spot, goalOf(1 - a.t), 20 / Math.max(1, dd(spot, goalOf(1 - a.t))));
+      // 23.12: бьют, когда у мяча нет соперника (WALL_CLEAR): с человеческим разгоном (BODY) те, кто спорил с судьёй по ту сторону мяча,
+      // за 1,5 с до стенки не доходили и в момент удара шли к ней через точку мяча — удар выходил «из-под ног соперника»
+      steps.push({d: 1500, max: 2200, wait: () => !spot || teamPlayers(1 - a.t, true).every(q => dd(q, spot) > WALL_CLEAR),
+        run: () => { placeBall(spot); if (taker) focus[key(taker.t, taker.s)] = lerpPt(spot, goalOf(1 - a.t), 20 / Math.max(1, dd(spot, goalOf(1 - a.t))));
         if (playOf('fk', a) === 'short') {                // короткий розыгрыш: партнёр встаёт рядом с мячом — откинет под удар
           const mt = nearestTo(spot, teamPlayers(a.t, true).filter(q => q !== taker)), sd = spot.x < W / 2 ? 1 : -1;
           if (mt) { focus[kOf(mt)] = {x: spot.x + sd * 12, y: spot.y + (a.t === 0 ? 4 : -4), sp: 'jog'}; a._fkMate = kOf(mt); }
@@ -2593,7 +2805,9 @@ function build(a) {
         if (!sent && holder === kOf(pas) && !pendingKick) {
           // кто-то из обороны вне линии оказался глубже неё (вернулся к своей штрафной) — тоже выходит, иначе он «держит» нападающего в игре
           for (const q of teamPlayers(d, true)) if (!line.includes(q) && depthOf(a.t, q.y) > L0 - .1) { line.push(q); focus[kOf(q)] = {...at(a.t, L0 - .075, xfOf(q.x)), sp: 'sprint'}; }
-          let ld = 0; for (const q of teamPlayers(d, true)) ld = Math.max(ld, depthOf(a.t, q.y));
+          // 23.12: с человеческим торможением (BODY) защитник, бежавший к своим воротам, останавливается не сразу и к свистку
+          // оказывался глубже «пойманного» — линию считаем там, где он будет через OFF_AHEAD с
+          let ld = 0; for (const q of teamPlayers(d, true)) ld = Math.max(ld, depthOf(a.t, q.y), depthOf(a.t, q.y + (q.uy || 0) * OFF_AHEAD));
           if (depthOf(a.t, att.y) > ld + .03 || now - t3 > 3200) {
             sent = true; windup(pas, att, 120, () => { if (holderP() === pas) passTo(att, 450, 'through'); });
             for (const q of teamPlayers(d, true)) if (!line.includes(q)) focus[kOf(q)] = {x: q.x, y: q.y, sp: 'jog'};   // остальные не бегут назад за мячом — свисток вот-вот
@@ -3261,6 +3475,7 @@ function updatePlay(now) {
   }
   if (step && step.rest && step._base && restBusy(step) && stepEnd > Math.max(now, step._base)) stepEnd = Math.max(now, step._base);   // пришёл эпизод — тянуть время некогда
   if (!step || (now >= stepEnd && !waiting)) {
+    if (!step || step.tick) dropStale(now);          // минута, которой пора начаться, прождала слишком долго — только её итог
     step = queue.shift() || null;
     if (step && step.act) bg.ep = step.act; else if (!step && bg.ep) bgEpisodeEnd();   // «фон» после эпизода — от его итога
     if (step && step.act && RH_AFTER[step.act.a]) rh.last = step.act.a;
@@ -3303,6 +3518,9 @@ function updatePlay(now) {
     }
     if (carry === holder) { bx = hp.x + Math.cos(ang) * 5; by = hp.y + Math.sin(ang) * 5; bh = 12; pose(hp, 'carry', 120); }   // несёт в руках
     else if (hp.gk && depthOf(hp.t, hp.y) < .17) { bx = hp.x + Math.cos(ang) * 4; by = hp.y + Math.sin(ang) * 4; bh = 16; }   // в руках у вратаря
+    // этап 17: мяч в ногах не выходит за линии поля. Игрок у лицевой лицом к ней держал мяч уже за линией — и удар оттуда летел вдоль линии
+    // в боковую сетку ворот снаружи (замер: «мяч в сетке не при голе»)
+    if (carry !== holder) { bx = clamp(bx, M + 1, W - M - 1); by = clamp(by, M + 1, H - M - 1); }
     const gk = ball.gt ? clamp((now - ball.gt) / ball.gd, 0, 1) : 1;      // только что взял — мяч доезжает до ноги, а не прыгает
     if (gk >= 1) { ball.x = bx; ball.y = by; ball.h = bh; ball.gt = 0; }
     else { ball.x = lerp(ball.gx, bx, gk); ball.y = lerp(ball.gy, by, gk); ball.h = lerp(ball.gh || 0, bh, gk); }
@@ -3317,15 +3535,16 @@ function updatePlay(now) {
        при малой частоте кадров — прыжок на 3 м за кадр) и сам замирает у ноги. Логику не трогаем (от неё зависят темп пасов и эпизоды бота) —
        меняем только показ: адресованный мяч на экране катится как настоящий — с ноги на ~1,3 средней скорости, ход теряет плавно
        (BALL_ROLL — доля потерянной скорости к приёму), в ту же точку и за то же время. shownBall() — где мяч рисовать. */
-    if ((ball.mode === 'roll' || ball.mode === 'out') && ball.recv && !ball.arc && !ball.cv && k < 1) {
+    if (!BALL_SHOW.on && (ball.mode === 'roll' || ball.mode === 'out') && ball.recv && !ball.arc && !ball.cv && k < 1) {
       const es = (k - BALL_ROLL * k * k / 2) / (1 - BALL_ROLL / 2);
-      ball.sox = (es - e) * (ball.tx - ball.fx); ball.soy = (es - e) * (ball.ty - ball.fy); ball.soT = now;
+      ball.sox = (es - e) * (ball.tx - ball.fx); ball.soy = (es - e) * (ball.ty - ball.fy); ball.soT = now; (ball.sh || (ball.sh = {at: now, seen: -1})).air = now;
     } else if (ball.mode === 'ease' && ball.arc > 0 && k < 1) {
       // мяч верхом (навес, длинная передача): по логике он сам разгоняется с нуля и тормозит к концу — в воздухе так не бывает.
       // На экране летит почти ровно, чуть теряя ход (BALL_AIR); закрутка — та же дуга, но по показанному пути
       const es = (k - BALL_AIR * k * k / 2) / (1 - BALL_AIR / 2), L = Math.hypot(ball.tx - ball.fx, ball.ty - ball.fy) || 1;
       const bend = ball.cv ? ball.cv * (Math.sin(Math.PI * es) - Math.sin(Math.PI * e)) : 0;
       ball.sox = (es - e) * (ball.tx - ball.fx) - (ball.ty - ball.fy) / L * bend; ball.soy = (es - e) * (ball.ty - ball.fy) + (ball.tx - ball.fx) / L * bend; ball.soT = now;
+      (ball.sh || (ball.sh = {at: now, seen: -1})).air = now;
     }
     let kh = ball.pk ? (k < ball.pk ? k / ball.pk * .5 : .5 + (k - ball.pk) / (1 - ball.pk) * .5) : k;   // pk — где верх дуги (штрафной — над стенкой)
     let arcH = ball.arc;
@@ -3343,6 +3562,7 @@ function updatePlay(now) {
       else if (!r || now - ball.t0 - ball.d > 2500) ball.recv = null;
     }
   }
+  ballShowTick(now);
   fetchTick(now);
   acquireTick(now);
   if (ref.job === 'fetch' && ballLoose(now) && dd(ref, ball) < 10) { ref.job = 'carry'; ball.recv = null; }   // судья поднял мяч
@@ -3480,11 +3700,13 @@ function updatePlay(now) {
     // оказалось за спиной, останавливается, а не разворачивается дугой ради пары метров (мелкие качели цели гаснут)
     const k0 = key(p.t, p.s);
     let soft = false;                                             // останавливается плавно, а не «в стену»
-    const calmRun = !sharp && !step && holder !== k0 && ball.recv !== k0 && !p.enter;   // эпизод от бота — как раньше
+    const calmRun = !sharp && !step && holder !== k0 && ball.recv !== k0 && !p.enter && !(ballFetch && ballFetch.k === k0);   // эпизод от бота — как раньше; идущий за мячом — при деле (иначе вратарь вставал в полуметре от мяча и не подбирал его)
     if (calmRun && want > 0 && d < CALM_DEAD) {
       const c0 = Math.hypot(p.ux || 0, p.uy || 0);
       if (c0 < 10 ? d < CALM_STAND : ((p.ux || 0) * dx + (p.uy || 0) * dy) < -.2 * c0 * d) { want = 0; soft = true; }
     }
+    // этап 17: в эпизоде от бота не участвующий стоит, пока его место не ушло дальше шага (BACK.dead), а не семенит за каждым смещением
+    if (!sharp && step && want > 0 && d < BACK.dead && !p.gk && holder !== k0 && ball.recv !== k0 && !p.enter && !(ballFetch && ballFetch.k === k0) && Math.hypot(p.ux || 0, p.uy || 0) < 10) { want = 0; soft = true; }
     /* «Тело» игрока — человеческие пределы (09.12, слово владельца: «летают и кружатся, бегают спиной вперёд — решить глобально»).
        Одно правило для всех и всегда — в «фоне», в эпизоде от бота, когда сцена догоняет: скорость меняется не быстрее, чем может
        человек, — вперёд BODY.fwd (~5,8 м/с²), торможение BODY.brk (~7,5 м/с²) и вбок BODY.lat (~6,8 м/с²). Отсюда само выходит остальное: на
@@ -3494,8 +3716,26 @@ function updatePlay(now) {
     const cur = Math.hypot(p.ux || 0, p.uy || 0);
     // перед крутым поворотом сбрасывает ход заранее и поворачивает круто, а не выписывает широкую дугу (16.12); в эпизоде от бота — как раньше, там важен срок
     if (!step && want > TURN.v && cur > TURN.v && d) { const tn = Math.abs(angOff(Math.atan2(dy, dx), Math.atan2(p.uy, p.ux))); if (tn > TURN.from) want = Math.min(want, lerp(want, TURN.v, clamp((tn - TURN.from) / (TURN.full - TURN.from), 0, 1))); }
-    p.runTo = want > BODY.back && d ? Math.atan2(dy, dx) : null;   // собирается бежать туда — корпус разворачивается заранее (faceWant)
-    if (p.runTo !== null && p.ang !== undefined && Math.abs(angOff(p.runTo, p.ang)) > BODY.backA) want = BODY.back;   // спиной и боком вперёд — только шагом
+    let runI = want > BODY.back && d > 0;                          // собирается бежать — корпус разворачивается заранее (faceWant)
+    if (dt > 0) p.tvS = (p.tvS || 0) + ((p.tv || 0) - (p.tvS || 0)) * (1 - Math.exp(-dt / RUN.tau));
+    if (!sharp && holder !== k0 && ball.recv !== k0 && !p.enter && S && S.phase === 'play' && !stopped && !restart && !throwIn && !brawl) {   // этап 16
+      runI = want > BODY.back * (p.runI ? RUN.keep : 1) && d > 0 && (p.runI ? d > RUN.d0 || p.tvS > RUN.tv0 : d > RUN.d || p.tvS > RUN.tv);
+      if (!runI) want = Math.min(want, rh.on && (rh.ph === 'calm' || rh.ph === 'breath') ? RUN.step : RUN.step1);   // короткое смещение — шагом
+    }
+    p.runI = runI;
+    // этап 17 (BACK): идти к месту пришлось бы пятясь (оно больше чем в BACK.a от взгляда), а до него дальше пары шагов — корпус встаёт по ходу
+    // и держится так до места (BACK.near); стоящий лицом к игре сначала поворачивается (BACK.turn), потом идёт
+    const tgA = d > 0 ? Math.atan2(dy, dx) : 0, tgOff = d > 0 && p.ang !== undefined ? Math.abs(angOff(tgA, p.ang)) : 0;
+    if (!runI && want > 0 && d > 0 && !(sharp && p.tv >= 20) && !p.gone && !p.enter) {
+      const look = p.face && now < p.face.until ? p.face.a : Math.atan2(ball.y - p.y, ball.x - p.x);
+      p.goI = d > (p.goI || tgOff < 1.05 ? BACK.near : BACK.far * (p.gk ? BACK.gk : 1)) && (p.goI || Math.abs(angOff(tgA, look)) > BACK.a);
+    } else p.goI = false;
+    p.runTo = runI || p.goI ? tgA : null;
+    p.runFast = runI && want > BODY.side && !p.gk;                 // бежит быстрее приставного шага — корпус по ходу и при заданном взгляде (faceWant)
+    if (p.runTo !== null && p.ang !== undefined) {
+      if (tgOff > BODY.backA) want = Math.min(want, p.goI ? BACK.turn : BODY.back);   // спиной вперёд — только шагом; разворот ради пары шагов — на месте
+      else if (tgOff > BODY.sideA && !p.gk && cur < BODY.side * 1.15) want = Math.min(want, BODY.side);   // с места боком не разгоняются: сначала корпус по ходу (бегущий поворачивает дугой, как раньше — TURN; вратарь на линии — как раньше)
+    }
     let ax = (d ? dx / d * want : 0) - (p.ux || 0), ay = (d ? dy / d * want : 0) - (p.uy || 0);
     if (p.pose && now < p.pose.until && (p.pose.k === 'dive' || p.pose.k === 'reach')) {   // бросок вратаря — прыжок, а не бег
       const al = Math.hypot(ax, ay), m = BODY.jump * dt; if (al > m) { ax *= m / al; ay *= m / al; }
@@ -3547,11 +3787,37 @@ function updatePlay(now) {
 // (~1,1 м) их расталкивает быстро, а не «мягко за полсекунды»; единоборство начинается с DUEL_R (~1,3 м), а не «тело в тело»
 // пределы «тела» (ед./с², ~22 ед. на метр): разгон, торможение, вбок, мягкая остановка, сброс хода перед точкой, бросок вратаря;
 // pivot — ниже этой скорости поворачивают на месте; back / backA — быстрее шага не идут, пока корпус отвёрнут больше чем на ~100°;
-// spin — корпус поворачивается не быстрее ~400°/с
-const BODY = {fwd: 128, brk: 165, lat: 150, soft: 100, dec: 120, jump: 480, pivot: 22, back: 36, backA: 1.5, spin: 7};
+// spin — корпус поворачивается не быстрее ~400°/с; side / sideA — боком (корпус отвёрнут больше чем на ~55°) не быстрее приставного шага (~2,3 м/с)
+const BODY = {fwd: 128, brk: 165, lat: 150, soft: 100, dec: 120, jump: 480, pivot: 22, back: 36, backA: 1.5, spin: 7, side: 50, sideA: .95};
+/* этап 17 (23.12, слово владельца после матча: «также бегают спиной»). Замер по показанной 3D-фигуре в браузере (4 минуты матча): спиной вперёд
+   (ход больше 100° от корпуса) игроки шли 4,8 % всего времени — шагом, зато по три раза в минуту на каждого и до трёх метров подряд; этап 16
+   («шагом — лицом к игре») поднял это до 6,8 %. Общий предел вместо частных правок: спиной вперёд — не дальше BACK.max (два шага; вратарь —
+   в BACK.gk раз больше). Дальше корпус встаёт по ходу и держится так, пока игрок не остановится. До места дальше BACK.far — сразу
+   разворачивается (на месте, BACK.turn) и идёт лицом вперёд до BACK.near; голова при этом смотрит на мяч (3D, lookAt). BACK.v — ниже этой
+   скорости игрок «стоит». В эпизоде от бота тот, кто в нём не участвует, не семенит за своим местом: стоит, пока оно не уйдёт дальше BACK.dead
+   (раньше — шажок на каждое смещение, в том числе назад; между эпизодами так уже было — CALM_STAND).
+   Замер — «пятится» в tools/sim/scene_human_check.py; показанную фигуру — только в браузере. */
+const BACK = {a: 1.75, max: 24, far: 24, near: 5, turn: 10, rest: 700, gk: 2, v: 6, dead: 20};
+function backTick(p, now, dt) {                // сколько игрок прошёл спиной вперёд подряд — и не пора ли развернуться
+  const u = Math.hypot(p.ux || 0, p.uy || 0);
+  if (u > BACK.v && p.ang !== undefined && !(p.pose && now < p.pose.until) && Math.abs(angOff(Math.atan2(p.uy, p.ux), p.ang)) > BACK.a) { p.bkD = (p.bkD || 0) + u * dt; p.bkT = now; }
+  else if (now - (p.bkT || 0) > BACK.rest) p.bkD = 0;
+  if (!p.fwdGo) { if ((p.bkD || 0) > BACK.max * (p.gk ? BACK.gk : 1)) p.fwdGo = true; }
+  else if (u < BACK.v) { p.fwdGo = false; p.bkD = 0; }           // остановился — снова смотрит, куда нужно
+}
 function angOff(a, b) { return Math.atan2(Math.sin(a - b), Math.cos(a - b)); }
 const TOUCH = {near: 26, far: 50, v0: 95, v1: 165, push: 12, shield: 52, side: 5, run: .98, sprint: .86};   // ведение: шаг касаний (ед.), с какой скорости мяч отпускают дальше, прикрытие корпусом, скорость с мячом (бегом / спринтом — заметно медленнее, чем без мяча)
 const TURN = {v: 62, from: .7, full: 1.7};   // поворот круче 40° — сбрасывает ход, к ~100° — до TURN.v (~2,8 м/с)
+/* этап 16 (23.12, слово владельца «движение как у настоящих»): замер на настоящем ходе матча — игрок «собирался бежать» 220 раз в минуту
+   на команду, и в четырёх случаях из пяти — ради метра-двух: корпус разворачивался по ходу и через полсекунды обратно к мячу (при ходьбе —
+   85 разворотов туда-сюда в минуту на игрока). Теперь без срочной задачи бегут, только когда до места дальше RUN.d (обратно — ближе RUN.d0)
+   или место уходит быстрее шага (RUN.tv, обратно — RUN.tv0; скорость места сглажена за RUN.tau с); иначе смещаются шагом лицом к игре —
+   вперёд, боком, пятясь: в спокойной перепасовке и передышке — медленным (RUN.step, ~1,4 м/с), в остальной игре — быстрым (RUN.step1,
+   ~2 м/с). Срочные задачи (рывок, участник эпизода), владелец мяча, принимающий и остановки игры — как раньше.
+   Быстрый шаг держать у самого порога бега RUN.tv: с одним шагом 31 между шагом и порогом была дыра — место уходило быстрее шага, но ещё
+   «не бегом», и игрок отставал от игры, пока не накопится RUN.d: «под нападающим» стоял от мяча не ближе тарана (проверка ролей,
+   12 зёрен: разрыв 5 ед. при пороге 10). Шаг 45 всегда — роли на месте, но спокойная перепасовка идёт почти в темпе атаки (проверка ритма) */
+const RUN = {d: 60, d0: 30, tv: 48, tv0: 26, tau: .4, keep: .8, step: 31, step1: 45};
 const ARC = .04, MARK_KEEP = 26;   // рывок за спину — по дуге (доля ширины); опекун держит своего, пока другой не ближе на MARK_KEEP
 const THINK_MIN = 1000, THINK_MAX = 1900;   // сколько полевой игрок ведёт мяч, прежде чем решить (было 0,8–1,7 с — мяч летал, как в пинг-понге; дольше 2,2 с — растёт число схваток и потерь)
 const KEEP_OFF = 70, PRESS2_OFF = 95, JOCKEY_OFF = 46, TAKE_OFF = 8, FACE_ROOM = 54;
@@ -3925,6 +4191,8 @@ function bgShot(hp, now) {
   const to = sh === 'catch' ? {x: clamp(gk.x + bgRnd(-16, 16), W / 2 - 46, W / 2 + 46), y: gk.y}
     : sh === 'block' ? lerpPt(hp, mouth, clamp(dd(hp, blk) / Math.max(1, dd(hp, mouth)), .2, .9))
     : {x: g.x + side * (over ? bgRnd(0, 40) : bgRnd(68, 112)), y: g.y + back * 22};
+  const outR = bgH(now, hp.s, 93), outR2 = bgH(now, hp.s, 94);        // мимо: мяч летит дальше лицевой — до щитов или на трибуну (без расхода общего счётчика случайностей)
+  if (sh === 'wide') outTo(to, hp, g.y, back, over, outR);
   if (blk) focus[key(blk.t, blk.s)] = {x: to.x, y: to.y, sp: 'sprint'};
   // на добивание: двое ближних к воротам партнёров набегают к вратарской, пока мяч летит
   const crash = teamPlayers(t, true).filter(q => q !== hp).sort((a, b) => dd(a, g) - dd(b, g)).slice(0, 2).filter(q => !focus[key(q.t, q.s)]).map((q, i) => { const f = {x: g.x + (q.x < g.x ? -1 : 1) * (i ? 44 : 26), y: g.y - back * (i ? 56 : 40), sp: 'sprint'}; focus[key(q.t, q.s)] = f; return {k: key(q.t, q.s), f}; });
@@ -3934,12 +4202,16 @@ function bgShot(hp, now) {
   windup(hp, to, close ? SHOT.quick : SHOT.wind, () => {      // в упор — без замаха, издали — с шагом и замахом
     if (holderP() !== hp || !live()) { if (blk) delete focus[key(blk.t, blk.s)]; uncrash(); return; }
     shoot(to, close ? SHOT.vPlace : long ? SHOT.vPower : 500, over ? 46 : sh === 'block' ? 5 : 10, false, hp, 'plain'); poss = d;
+    if (to.out === 'stand') overBar(g.y, to.outH); else if (to.out === 'net') ball.hEnd = lerp(5, 14, outR2);
     setTimeout(uncrash, ball.d + 500);
-    const fly = ball.d;
+    const fly = ball.d, shotT0 = ball.t0;
     if (sh === 'catch') { focus[key(gk.t, gk.s)] = to; if (Math.abs(to.x - gk.x) > 35) { gkDive(gk, 700, Math.sign(to.x - gk.x)); } }
     setTimeout(() => {
       if (blk) delete focus[key(blk.t, blk.s)];
       if (gk) delete focus[key(gk.t, gk.s)];
+      if (!holderP() && ball.t0 === shotT0) {     // мяч доигрывает отскок и тогда, когда эпизод от бота уже начался: у щита он не замирает
+        if (to.out === 'board') boardBounce(back, g.y, outR2); else if (to.out === 'net') netFall(to, back, outR2);
+      }
       if (!live() || holderP()) return;
       if (sh === 'catch') { giveBall(gk); carry = key(gk.t, gk.s); pose(gk, 'carry', 800); label('🧤 Вратарь ловит! ' + `№${gk.n} ${gk.nm}`); crowdOoh(false); }
       else if (sh === 'block') {           // в ногу защитнику — мяч отлетает в поле
@@ -3949,8 +4221,10 @@ function bgShot(hp, now) {
       } else {                             // мимо — удар от ворот: вратарь идёт за мячом и вводит его
         label(over ? '💨 Выше ворот!' : '💨 Мимо!'); crowdOoh(!over);
         restart = {t: d, until: performance.now() + BG_REST};
-        if (gk) {                          // идёт к лицевой за мячом и через миг уже с ним в руках (за линию поля игроки не выходят)
-          const gkK = key(gk.t, gk.s); focus[gkK] = {x: clamp(to.x, W / 2 - 80, W / 2 + 80), y: g.y - back * 8, sp: 'jog'};
+        if (to.out === 'stand') standCam(t, 1250);
+        if (gk) {                          // идёт к мячу у лицевой и через миг уже с ним в руках (за линию поля игроки не выходят)
+          const gkK = key(gk.t, gk.s); focus[gkK] = {x: clamp(to.out === 'board' ? ball.tx : to.x, W / 2 - 110, W / 2 + 110), y: g.y - back * 8, sp: to.out === 'board' ? 'run' : 'jog'};
+          if (to.out === 'stand') setTimeout(() => { if (!holderP() && ball.t0 === shotT0 && live()) ballBack(d, outR2); }, 420);   // с трибуны мяч бросают в площадь (в щит — уже отскочил в поле, см. выше)
           setTimeout(() => { delete focus[gkK]; if (!live() || holderP()) return; giveBall(gk); carry = gkK; pose(gk, 'carry', 800); restart = null; }, 1300);
         }
       }
@@ -3982,6 +4256,7 @@ function updateThrow(now) {
   }
   const tk = players[ti.taker];
   if (!tk) { throwIn = null; restart = null; return; }
+  if (!ti.at && !ti.toss && dd(tk, ti.spot) < 46 && dd(ball, ti.spot) > 12 && !holderP()) { ti.toss = 1; moveBall({x: ti.spot.x, y: ti.spot.y}, 300, 10, 'ease'); return; }   // мяч укатился — его подают к месту вбрасывания, а не «прыжком» в руки
   if (!ti.at && dd(tk, ti.spot) < 10) { const u = rhOn() ? urgency(ti.t) : 0; ti.at = now + (u > 0 ? 350 : u < 0 ? 1500 : 700);   // ведут в конце — не спешат вбрасывать
     holder = null; ball.x = tk.x; ball.y = tk.y; ball.h = 10; pose(tk, 'throw', ti.at - now + 200); }
   if (ti.at && now >= ti.at) {                   // вбрасывание двумя руками из-за головы — свободному партнёру
@@ -3992,7 +4267,8 @@ function updateThrow(now) {
     if (to) passTo(to, 230); ball.arc = 16;
   }
 }
-function targetOf(p, now) {
+function targetOf(p, now) { return netWay(p, targetOf0(p, now)); }
+function targetOf0(p, now) {
   let T = target0(p, now);
   const k = key(p.t, p.s), toBall = (plan && plan.chase[p.t] === p) || ball.recv === k;     // за мячом — хоть к самой линии
   if (S && !halfOn() && !focus[k] && !crowd && !(ballFetch && ballFetch.k === k) && !toBall) {   // без особой задачи — в пределах линий поля
@@ -4040,11 +4316,11 @@ function recover(p, T, now) {
    отбор, перехват-отскок) — раньше вся команда успевала развернуться «в оборону» и обратно. Теперь строй (игроки без своей
    задачи у мяча) перестраивается, когда владение сменилось и продержалось POSS_CALM мс; те, кто у мяча (прессинг, подбор,
    приём, открывание), по-прежнему реагируют сразу. В эпизоде от бота — без задержки. */
-const POSS_CALM = 900, possCalm = {v: -1, raw: -1, at: 0};
+const POSS_CALM = 900, POSS_STEP = 900, possCalm = {v: -1, raw: -1, at: 0};
 function possShape(now) {
   if (possCalm.v < 0) { possCalm.v = possCalm.raw = poss; possCalm.at = now; }
   if (poss !== possCalm.raw) { possCalm.raw = poss; possCalm.at = now; }
-  if (possCalm.v !== poss && (step || now - possCalm.at > POSS_CALM || now < possCalm.at)) possCalm.v = poss;
+  if (possCalm.v !== poss && (now - possCalm.at > (step ? POSS_STEP : POSS_CALM) || now < possCalm.at)) possCalm.v = poss;
   return possCalm.v;
 }
 /* без беготни (02.12): строй (линии без своей задачи у мяча) едет не за самим мячом, а за «мячом строя» — он догоняет
@@ -4448,11 +4724,15 @@ function onTick(m) {
   });
   // минута тяжёлая (сейв, угловой, ещё сейв, ещё угловой…): эпизод начнётся больше чем через 12 с после своей минуты —
   // подход к удару короткий, как когда сцена догоняет бота (_late), иначе следующая минута ждала бы начала больше 20 с
+  // 23.12: минута, которая и сама идёт дольше 24 с (шесть эпизодов подряд: сейв, угловой, два сейва, угловой, вынос), — короткий подход
+  // с первого её эпизода, а не с третьего. Замер: после такой минуты в конце тайма (новых минут нет — по их числу сцена не ускорится)
+  // следующая ждала начала 20,1 с; стало 12,3 с
   let ahead = queueSec();
-  for (const a of acts) { a._st = fresh; a._late = ahead > 12; ahead += epSec(a); const bs = build(a); for (const q of bs) q.act = a; steps.push(...bs); }   // act — для ТВ-подачи   // _st — каким стал состав после этой минуты
+  const heavy = acts.reduce((s, a) => s + epSec(a), 0) > 24;
+  for (const a of acts) { a._st = fresh; a._late = heavy || ahead > 12; ahead += epSec(a); const bs = build(a); for (const q of bs) q.act = a; steps.push(...bs); }   // act — для ТВ-подачи   // _st — каким стал состав после этой минуты
   // в конце эпизода — табло, состав и лента (чтобы счёт и строки не обгоняли мяч)
   // same — не новая минута, а то же состояние с окном решения (открыли / закрыли, пенальти): показывать нечего, сцена не отстаёт
-  steps.push({d: 0, tick: true, same: !acts.length && !!prev && prev.minute === S.minute, run: () => {
+  steps.push({d: 0, tick: true, at: performance.now(), same: !acts.length && !!prev && prev.minute === S.minute, run: () => {
     if (shown && shown.teams) fresh.teams.forEach((tm, t) => { if (shown.teams[t] && shown.teams[t].formation !== tm.formation && fresh.phase !== 'pre') reform(t, 'form'); });   // новая схема — встают по ней
     shown = fresh; syncLineup(fresh); addFeed(m.feed || [], true); renderBoard(); sendFinal(); }});   // состав — этой минуты, а не последней пришедшей
   queue.push(...steps);
@@ -4475,6 +4755,22 @@ function catchUp() {
   const old = new Set(busy.slice(0, -1));
   const minor = s => !s.act || SKIP_OK.has(s.act.a) || (s.act.a === 'card' && s.act.c !== 'red');
   queue = groups.flatMap((g, i) => old.has(i) && g.every(minor) ? g.filter(s => !s.act) : g);
+}
+/* 23.12: catchUp решает только в миг прихода минуты — и всё висело на долях секунды: рядовая минута (угловой и вынос), начавшаяся
+   за 0,1 с до прихода следующей, шла целиком, и события двух следующих ждали начала по 19–22 с (порог проверок — 20 с); пришла бы
+   следующая на 0,2 с раньше — ту же минуту пропустили бы, и ждать не пришлось бы вовсе. Теперь то же решает и время: рядовая минута,
+   которая к своему началу прождала дольше LAG.skip (следующая минута бота придёт через пару секунд), устарела — её эпизоды не
+   показываем, только итог. Замена в такой минуте показывается (она от рядовых эпизодов не зависит). Минуты с голом, удалением, VAR,
+   пенальти, травмой, остановкой — играются целиком, как и раньше. */
+const LAG = {skip: 8000};
+function dropStale(now) {
+  let n = 0; while (n < queue.length && !queue[n].tick) n++;
+  const tk = queue[n];
+  if (!n || !tk || !tk.at || now - tk.at < LAG.skip) return;
+  const minor = s => !s.act || SKIP_OK.has(s.act.a) || (s.act.a === 'card' && s.act.c !== 'red'), sub = s => !!s.act && s.act.a === 'sub';
+  const g = queue.slice(0, n);
+  if (!g.some(s => s.act && minor(s)) || !g.every(s => minor(s) || sub(s))) return;
+  queue = [...g.filter(s => !s.act || sub(s)), ...queue.slice(n)];
 }
 // догоняем бота, если минуты копятся: считаем не шаги (у одного гола их десяток), а ещё не показанные минуты;
 // ускорение мягкое — игроки не носятся, как в перемотке
@@ -5079,7 +5375,7 @@ function ballShadows(h) {                         // тени мяча — от 
   let first = null;
   for (const sh of set) {
     const len = 3.5 + h * .3 * sh.k, sa = clamp((.4 - h * .0055) * (n > 1 ? .32 : 1) * Math.min(1.2, sh.o), .04, .4);
-    const sb = shownBall(), sx = sb.x + Math.cos(sh.a) * len, sy = sb.y + Math.sin(sh.a) * len;
+    const sb = out2d(shownBall()), sx = sb.x + Math.cos(sh.a) * len, sy = sb.y + Math.sin(sh.a) * len;
     g.fillStyle = `rgba(0,0,0,${sa.toFixed(3)})`; g.beginPath(); g.ellipse(sx, sy, Math.max(4, 7.2 * sk) * Math.min(1.6, sh.k), Math.max(2.2, 3.8 * sk), sh.a, 0, 7); g.fill();
     if (!first) first = {x: sx, y: sy};
   }
@@ -5159,33 +5455,50 @@ function restPose(p, v) {
     && (stopped || S.phase !== 'play' || !!restart || !!throwIn || (rh.on && rh.ph === 'breath') || (!!crowd && crowd.kind !== 'box' && crowd.kind !== 'wall')) ? 'knees' : null;
 }
 const BACK_V = .6;                           // до этой скорости (ед. за кадр 60 Гц, ~1,6 м/с — шаг) можно пятиться и смотреть не по ходу
+/* этап 16 (23.12): в игре шагом идут, глядя на мяч (вперёд, боком, по диагонали, пятясь — ноги 3D-фигуры довёрнуты по ходу, m3d_anim.js),
+   а по ходу корпус встаёт, когда игрок бежит (быстрее FACE_V, обратно — медленнее FACE_V0), собирается бежать (RUN) или ведёт мяч.
+   За мячом корпус не вертится: пока мяч в пределах LOOK_OUT от курса, следит голова; вышел — корпус доворачивается (до LOOK_IN).
+   Мяч под ногами (ближе FACE_NEAR) — курс не меняется. Остановки игры — как раньше. */
+const FACE_V = .56, FACE_V0 = .46, FACE_NEAR = 16, LOOK_OUT = .45, LOOK_IN = .1;
 function faceWant(p, now) {                   // куда корпусу смотреть: по ходу бега, на мяч или в заданную точку (p.face)
   const down = p.lie || p.hurt ? true : downed && downed.k === key(p.t, p.s) && now < downed.until && (downed.roll ? 'roll' : true);   // roll — катается, за лицо; lie/hurt — травма
   const v = Math.hypot(p.vx || 0, p.vy || 0);
   const facing = p.face && now < p.face.until;
   const run = p.runTo !== undefined && p.runTo !== null && !p.gone;     // «тело» собирается бежать (быстрее шага) — и куда
-  let want = facing ? p.face.a : v > .25 ? Math.atan2(p.vy, p.vx) : run ? p.runTo : Math.atan2(ball.y - p.y, ball.x - p.x);
+  const live = !!S && S.phase === 'play' && !stopped && !crowd && !brawl && !p.gone && !p.enter && !restart && !throwIn;
+  p.fwdV = v > (p.fwdV ? FACE_V0 : FACE_V);
+  const byMove = v > .25 && (!live || p.fwdV || holder === key(p.t, p.s));   // корпус — по ходу
+  let toBall = dd(p, ball) > FACE_NEAR || p.ang === undefined ? Math.atan2(ball.y - p.y, ball.x - p.x) : p.ang;   // мяч под ногами — не вертится за ним
+  if (live && !facing && !byMove && !run && p.ang !== undefined) {   // корпус доворачивается к мячу, когда тот ушёл из-под взгляда
+    p.trn = Math.abs(angOff(toBall, p.ang)) > (p.trn ? LOOK_IN : LOOK_OUT);
+    if (!p.trn) toBall = p.ang;
+  } else p.trn = false;
+  let want = facing ? p.face.a : byMove ? Math.atan2(p.vy, p.vx) : run ? p.runTo : toBall;
   // естественность (03.12): спиной вперёд не бегают. Взгляд «на мяч / на точку» держится, пока игрок стоит или идёт шагом;
   // движется быстрее шага (BACK_V, ~1,6 м/с) в другую сторону — корпус по ходу бега (пас в ход принимают лицом вперёд, а не пятясь)
   // 09.12: и заранее — собрался бежать (run), а смотрит не туда: сначала поворачивается, потом набирает ход (BODY.back)
+  // этап 17: и боком быстрее приставного шага (BODY.side) не бегут — корпус по ходу, взгляд держит голова
   if (facing && (v > BACK_V || run) && !down && !(p.pose && now < p.pose.until)) {
     const mv = v > BACK_V ? Math.atan2(p.vy, p.vx) : p.runTo;
-    if (Math.abs(Math.atan2(Math.sin(mv - want), Math.cos(mv - want))) > 1.5) want = mv;
+    if (Math.abs(angOff(mv, want)) > (!p.gk && (p.runFast || v > BACK_V) ? BODY.sideA : 1.5)) want = mv;   // этап 17: с заданным взглядом (пас, приём) боком — тоже только шагом
   }
   // пятится, не теряя мяч из виду: отходит назад шагом или трусцой, а мяч за спиной по ходу — корпус к мячу, а не к цели
   // (с запасом: начинает пятиться при мяче почти за спиной, перестаёт — когда мяч уже заметно сбоку, чтобы не дёргался)
-  if (!facing && !run && v > .25 && v < BACK_V && holder !== key(p.t, p.s) && !p.gone && !down && dd(p, ball) < 300) {   // пятятся только шагом (было до 4,6 м/с — «бег спиной вперёд»)
+  if (!facing && !run && !p.fwdGo && byMove && v < BACK_V && holder !== key(p.t, p.s) && !p.gone && !down && dd(p, ball) < 300) {   // пятятся только шагом (было до 4,6 м/с — «бег спиной вперёд») и не дальше BACK.max
     const ab = Math.atan2(ball.y - p.y, ball.x - p.x), off = Math.abs(Math.atan2(Math.sin(ab - want), Math.cos(ab - want)));
     p.bp = off > (p.bp ? 1.6 : 2.3);
     if (p.bp) want = ab;
   } else p.bp = false;
-  return {want, facing, v, down};
+  const fwdGo = !!p.fwdGo && v > BACK.v / 60 && !down && !(p.pose && now < p.pose.until);   // этап 17: напятился — дальше лицом по ходу, пока не встанет
+  if (fwdGo) want = Math.atan2(p.vy, p.vx);
+  return {want, facing: facing && !fwdGo, v, down, byMove: byMove || fwdGo};
 }
 // корпус поворачивается в «теле» игрока (updatePlay), по времени, а не по числу кадров, и не быстрее BODY.spin
 function bodyTurn(p, now, dt) {
-  const {want, facing, v} = faceWant(p, now);
+  backTick(p, now, dt);
+  const {want, facing, v, byMove} = faceWant(p, now);
   if (p.ang === undefined) p.ang = want;
-  else p.ang += clamp(angOff(want, p.ang) * (1 - Math.exp(-(facing ? 21 : v > .25 ? 9 : 3) * dt)), -BODY.spin * dt, BODY.spin * dt);
+  else p.ang += clamp(angOff(want, p.ang) * (1 - Math.exp(-(facing ? 21 : byMove ? 9 : v > .25 ? 4.5 : 3) * dt)), -BODY.spin * dt, BODY.spin * dt);
   p.angAt = now;
 }
 function figTick(p, now) {                    // курс, шаг и поза фигуры (было начало drawPlayer) — общие для 2D и 3D
@@ -5807,7 +6120,7 @@ function plate(p, now, shirt, active, down, kit) {
 /* ---------------- мяч: рисунок из пятиугольников, вращение, след, тень по высоте ---------------- */
 let spin = 0, bprev = null;
 function drawBall() {
-  const sb = shownBall(), h = Math.max(0, ball.h), r = 8 + Math.min(h, 60) * .1, bx = sb.x - Math.sin(cam.r) * h, by = sb.y - Math.cos(cam.r) * h;   // высота — вверх по экрану, высокий мяч крупнее
+  const sb = out2d(shownBall()), h = Math.max(0, ball.h), r = 8 + Math.min(h, 60) * .1, bx = sb.x - Math.sin(cam.r) * h, by = sb.y - Math.cos(cam.r) * h;   // высота — вверх по экрану, высокий мяч крупнее
   const sp = bprev ? Math.hypot(bx - bprev.x, by - bprev.y) : 0;
   spin += sp * .09;
   // тень на газоне — там, где мяч над землёй: чем выше мяч, тем она дальше, меньше и бледнее (видно, что он в воздухе)
@@ -6099,6 +6412,9 @@ function drawBanners(now) {
   }
 }
 let derbyFire = 0;                                 // дерби: когда следующие файеры
+// 23.12 (слово владельца: «слишком много файер показывают на трибунах»): «дерби» — любой матч клубов, которые уже много раз встречались, то есть почти
+// каждый матч друзей; файеры в нём горели каждые 16–30 с весь матч. Теперь — раз в DERBY_FIRE (75–130 с), после гола и на старте их меньше
+const DERBY_FIRE = [75000, 130000];
 function crowdFlashes(now) {                       // вспышки телефонов и фотоаппаратов на трибуне, которая встала
   if (S && S.derby && stands && !perf.lite && (S.phase === 'play' || S.phase === 'half') && Math.random() < .35) {   // дерби: вспышки по всему кругу
     const d = ROWS[Math.floor(Math.random() * ROWS.length)], p = ring(d, Math.random() * ringLen(d));
@@ -6281,32 +6597,57 @@ function camAim(now) {
   return full;
 }
 function ballAhead() {                              // где мяч будет через ~0,55 с (скорость — сглаженная, в camUpdate): камера не отстаёт от паса
-  return {x: ball.x + clamp((cam.bvx || 0) * .55, -150, 150), y: ball.y + clamp((cam.bvy || 0) * .55, -150, 150)};
+  const b = out2d(ball); return {x: b.x + clamp((cam.bvx || 0) * .55, -150, 150), y: b.y + clamp((cam.bvy || 0) * .55, -150, 150)};
 }
 function camRoom(z, co, si, tz) {                   // мяч у края стадиона, а кадр под углом упирается в рамку — насколько приблизить, чтобы камера дошла до мяча
-  const by = ball.y - ball.h, A = Math.abs(co) * HW1 + Math.abs(si) * HH1, B = Math.abs(si) * HW1 + Math.abs(co) * HH1;
+  const b = out2d(ball), by = b.y - ball.h, A = Math.abs(co) * HW1 + Math.abs(si) * HH1, B = Math.abs(si) * HW1 + Math.abs(co) * HH1;
   for (; z < 2.4; z *= 1.07) {
     const ex = A / z, ey = B / z, lx = -ST + ex - 30, hx = W + ST - ex + 30, ly = -ST + ey - 30, hy = H + ST - ey + 30;
-    const dx = ball.x - (lx > hx ? W / 2 : clamp(ball.x, lx, hx)), dy = by - (ly > hy ? H / 2 : clamp(by, ly, hy));
+    const dx = b.x - (lx > hx ? W / 2 : clamp(b.x, lx, hx)), dy = by - (ly > hy ? H / 2 : clamp(by, ly, hy));
     if (Math.max(Math.abs(co * dx - si * dy) / (HW1 / z), Math.abs(si * dx + co * dy) / (HH1 / z)) < tz) return z;
   }
   return z;
+}
+/* Смена плана с поворотом кадра (23.12). Кадр под углом обязан лежать на стадионе, поэтому на полпути поворота он сжат к центру
+   и угол поля не достаёт: мяч у углового флажка на секунду-полторы пропадал с экрана. Если на полпути мяч в кадр не попадёт
+   (или уже пропал) — план меняется монтажной склейкой, как на телевидении; иначе — прежний плавный поворот. После склейки план
+   держится не меньше hold: если новая нужна раньше, кадр пока не крутится (мяч остаётся в нём), склейка — когда срок выйдет.
+   ?camcut=0 — как было. В 3D-матче поворота кадра нет — там это меняет только точку крупного плана. */
+const CAM_CUT = {on: new URLSearchParams(location.search).get('camcut') !== '0', r: .5, lost: .1, hold: 2200, n: 0};
+function camSees(x, y, z, r) {                      // где мяч в кадре с центром (x, y): 1 — на краю
+  const b = out2d(ball), co = Math.cos(r), si = Math.sin(r), dx = b.x - x, dy = b.y - ball.h - y;
+  return Math.max(Math.abs(co * dx - si * dy) / (HW1 / z), Math.abs(si * dx + co * dy) / (HH1 / z));
+}
+function camReach(z, r) {                           // то же для лучшего центра кадра, какой разрешает рамка стадиона
+  const A = (Math.abs(Math.cos(r)) * HW1 + Math.abs(Math.sin(r)) * HH1) / z, B = (Math.abs(Math.sin(r)) * HW1 + Math.abs(Math.cos(r)) * HH1) / z;
+  const lx = -ST + A - 30, hx = W + ST - A + 30, ly = -ST + B - 30, hy = H + ST - B + 30;
+  const b = out2d(ball); return camSees(lx > hx ? W / 2 : clamp(b.x, lx, hx), ly > hy ? H / 2 : clamp(b.y - ball.h, ly, hy), z, r);
 }
 function spring(p, v, target, w, dt) {             // «пружина» с критическим затуханием: мягкий разгон и торможение, без рывков
   const acc = w * w * (target - p) - 2 * w * v;
   v += acc * dt; return [p + v * dt, v];
 }
 function camUpdate(now, dt) {
-  { const bp = cam.bp, vx = bp && dt > 0 ? (ball.x - bp.x) / dt : 0, vy = bp && dt > 0 ? (ball.y - bp.y) / dt : 0, k = 1 - Math.exp(-dt * 5);   // скорость мяча — сглаженная
+  const cb = out2d(ball);                            // мяч там, где он нарисован в 2D (за линиями поля картинка сжата)
+  { const bp = cam.bp, vx = bp && dt > 0 ? (cb.x - bp.x) / dt : 0, vy = bp && dt > 0 ? (cb.y - bp.y) / dt : 0, k = 1 - Math.exp(-dt * 5);   // скорость мяча — сглаженная
     if (Math.hypot(vx, vy) > 2500) cam.bvx = cam.bvy = 0;                    // скачок (повтор, склейка) — не скорость
     else { cam.bvx = (cam.bvx || 0) + (vx - (cam.bvx || 0)) * k; cam.bvy = (cam.bvy || 0) + (vy - (cam.bvy || 0)) * k; }
-    cam.bp = {x: ball.x, y: ball.y}; }
+    cam.bp = {x: cb.x, y: cb.y}; }
   const t = camAim(now);
   if (cam.cut) {                                     // монтажная склейка (повтор момента и обратно) — без облёта
     cam.cut = false;
     if (!t.drone && cam.tl === 0) { cam.r = t.r; cam.z = Math.max(t.z, zMin(t.r)); cam.x = t.x; cam.y = t.y; cam.vx = cam.vy = cam.vz = cam.vr = 0; }
   }
   let dr = t.r - cam.r; while (dr > Math.PI) dr -= 2 * Math.PI; while (dr < -Math.PI) dr += 2 * Math.PI;
+  if (CAM_CUT.on && Math.abs(dr) > CAM_CUT.r && S && S.phase === 'play' && !t.drone && cam.tl === 0 && cam.z >= .999 && !(replay && replay.cur)
+      && !(waveCam(now) && !shotCam) && !(shotCam && (shotCam.free || shotCam.stands))) {
+    const rm = cam.r + dr / 2, zm = Math.max((cam.z + t.z) / 2, zMin(rm));
+    cam.lost = camSees(cam.x, cam.y, cam.z, cam.r) > 1 ? (cam.lost || 0) + dt : 0;
+    if (cam.lost > CAM_CUT.lost || camReach(zm, rm) > 1) {
+      if (now - (cam.cutAt || -1e9) < CAM_CUT.hold) dr = 0;              // план после склейки ещё держится
+      else { cam.r = t.r; cam.z = Math.max(t.z, zMin(t.r)); cam.x = t.x; cam.y = t.y; cam.vx = cam.vy = cam.vz = cam.vr = 0; cam.lost = 0; cam.cutAt = now; dr = 0; CAM_CUT.n++; }
+    }
+  } else cam.lost = 0;
   [cam.r, cam.vr] = spring(cam.r, cam.vr, cam.r + dr, t.z <= 1.02 && !t.drone ? 1.6 : 1.15, dt);   // поворот — медленнее всего (к общему плану — быстрее: повёрнутый кадр не видит мяч у флажка)
   const fast = shotCam && shotCam.fast && now < shotCam.until ? 2.6 : 1;    // крупный план жеста — наезд быстрее (успеть, пока жест идёт)
   const follow = !t.drone && t.z > 1.02 && cam.z > 1.02 && !(waveCam(now) && !shotCam) && !(shotCam && shotCam.free);   // крупный план за мячом
@@ -6323,8 +6664,8 @@ function camUpdate(now, dt) {
   const co = Math.cos(cam.r), si = Math.sin(cam.r);
   const tvFix = t.tv && camMode === 'tv' && !(replay && replay.cur);                                  // «Телекамера»: высоту кадра держит прицел, рамка стадиона — только вдоль поля
   if (cam.z > 1.02 && !tvFix && !(waveCam(now) && !shotCam) && !(shotCam && shotCam.free)) {   // мяч не уходит из кадра: с 55% полукадра камера мягко подтягивается, с 78% — быстро
-    const mx = HW1 / cam.z, my = HH1 / cam.z, by = ball.y - ball.h;
-    const dx = ball.x - cam.x, dy = by - cam.y, sx = co * dx - si * dy, sy = si * dx + co * dy;
+    const mx = HW1 / cam.z, my = HH1 / cam.z, by = cb.y - ball.h;
+    const dx = cb.x - cam.x, dy = by - cam.y, sx = co * dx - si * dy, sy = si * dx + co * dy;
     const out = (v, m, f) => v - clamp(v, -m * f, m * f), ks = 1 - Math.exp(-dt * 2.2), kh = 1 - Math.exp(-dt * 7);
     const ex = out(sx, mx, .55) * ks + out(sx, mx, .78) * kh, ey = out(sy, my, .55) * ks + out(sy, my, .78) * kh;
     if (ex || ey) {
@@ -7418,7 +7759,7 @@ function frame3d(now) {
     waveTick(now);
     if (S.derby && !perf.lite && S.phase === 'play' && !stopped && now > derbyFire) {
       if (derbyFire) lightFlares(Math.random() < .5 ? 0 : 1, 2, 3800);
-      derbyFire = now + rnd(16000, 30000);
+      derbyFire = now + rnd(DERBY_FIRE[0], DERBY_FIRE[1]);
     }
     camIdle(now);
     updateDrums(now);
@@ -7465,7 +7806,7 @@ function frame(now) {
     waveTick(now);
     if (S.derby && !perf.lite && S.phase === 'play' && !stopped && now > derbyFire) {   // дерби: файеры то с одной, то с другой трибуны
       if (derbyFire) lightFlares(Math.random() < .5 ? 0 : 1, 2, 3800);
-      derbyFire = now + rnd(16000, 30000);
+      derbyFire = now + rnd(DERBY_FIRE[0], DERBY_FIRE[1]);
     }
     camIdle(now);
     updateDrums(now);
