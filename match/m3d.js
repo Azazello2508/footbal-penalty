@@ -434,7 +434,7 @@ async function start(C, ST, A, EXM) {
      (не под крышей и не в рядах). Параметры: el — угол сверху, dist — расстояние до точки взгляда, lz — точка взгляда, fov — угол обзора. */
   let W6M = /^wide/.test(CAM3); C.W6M = W6M;
   // отладка/картинки «один и тот же момент разными камерами»: __m3.C.setCam3('wide1') — сменить основную камеру без перезагрузки
-  const setCam3 = v => { CAM3 = v; C.CAM3 = v; W6M = /^wide/.test(v); C.W6M = W6M; Z6M.s = 0; Z6M.bs = 0; };
+  const setCam3 = v => { CAM3 = v; C.CAM3 = v; W6M = /^wide/.test(v); C.W6M = W6M; Z6M.s = 0; Z6M.bs = 0; Z6M.u = Z6M.v = 0; Z6M.tg = 0; Z6M.sx = 0; Z6M.hot = Z6M.aim = false; };
   /* этап 3 (02.12.2026, замечание владельца «камеры не работают в 3D»): кнопка 🎥 окна матча переключает и 3D-камеру. Раньше
      общий план 3D всегда был «Умной» камерой, а кнопка меняла только подпись. Режимы кнопки (camMode страницы) → камера 3D:
      «Режиссёр» — «Умная» (wide3: поле и трибуны, подъезд к воротам, крупно — события); «Всё поле» — full (всё поле сверху с торца,
@@ -457,8 +457,43 @@ async function start(C, ST, A, EXM) {
      ближняя штрафная уходит за нижний край — когда игра там, камера подъезжает к ней (near3), как и раньше. ?cam6o=0 — как в шаге 6м. */
   if (Q6O && Q.get('cam6o') !== '0') Object.assign(P6M, {wide3: {az: Math.PI / 2, el: .74, dist: 40, lx: 0, lz: -3, fov: 44},
     near3: {el: .9, dist: 34, lz: 5, fov: 46}, far3: {el: .62, dist: 44, lz: -11, fov: 36}, nearOn: 8, nearOff: 6});
-  C.P6M = P6M;
-  const Z6M = {s: 0, side: 0, fov: 54};                           // wide3: доля подъезда 0…1, к каким воротам (+1 ближние, −1 дальние), угол обзора
+  C.P6M = P6M; C.Z6M = () => Z6M;
+  const Z6M = {s: 0, side: 0, fov: 54, u: 0, v: 0, tg: 0, sx: 0, hot: false, aim: false};   // wide3: доля подъезда 0…1, к каким воротам (+1 ближние, −1 дальние), угол обзора; u — то же одной величиной (−1…+1), v — её скорость
+  /* 24.12.2026 (покадровый просмотр матча: на табличке «Мимо, у штанги», а самого удара в кадре нет). Общий план «Умной» камеры не
+     видит ближнюю штрафную — её показывает только подъезд (near3), а он шёл 2–3 с; удар летит полсекунды. Удар издали по ближним
+     воротам и быстрая контратака проходили за нижним краем кадра. Теперь камера смотрит туда, где мяч БУДЕТ:
+     (1) мяч в полёте — зона считается по точке, куда он летит (пас в штрафную — камера трогается в миг паса);
+     (2) атака с ударом объявлена — камера подъезжает к этим воротам заранее (goalAim): эпизод от бота с ударом, угловым, штрафным
+         или пенальти (весь эпизод, а не первые секунды подхода: иначе к удару камера успевала отъехать обратно; и ещё пока он ждёт
+         своей очереди — короткий эпизод сам длится секунду-полторы), минута с назначенным
+         ударом между эпизодами, замах и сам удар. К ближним воротам — сразу (их план показывает всё поле, мяч из кадра не уйдёт),
+         к дальним — когда мяч уже на той половине (их план — наезд, ближняя половина из кадра уходит);
+     (3) мяч, точка его прилёта или ворота, по которым бьют, оказываются за нижним краем кадра — камера догоняет быстро (CAMZ.hot).
+     Подъезд — одна величина Z6M.u (−1 дальние ворота … 0 общий план … +1 ближние) на «пружине» с критическим затуханием: без рывков
+     и без остановки посередине, когда игра перелетает от одних ворот к другим. Сама камера (точки, углы, обзор) — прежняя.
+     in / out / aim / hot — жёсткость «пружины»: обычный подъезд (~2,3 с), отъезд (~3 с), объявленная атака (~1,3 с), вдогонку (~0,9 с);
+     k / kAim / kHot — сглаживание положения камеры (обычное, при объявленной атаке, вдогонку; settle — через сколько секунд общего плана они включаются); farIn — на сколько метров мяч должен зайти на дальнюю половину, чтобы подъезжать к дальним
+     воротам заранее, farOut — на сколько вернуться за центр, чтобы отъехать; edge — запас у нижнего края, м; side, sideEnd, sideMax, sideHold, lead — сдвиг вбок за мячом у бровки (см. ниже). ?camz=0 — как раньше */
+  const CAMZ = {on: Q.get('camz') !== '0', in: 1.7, out: 1.3, aim: 3, hot: 5, k: 2.2, kAim: 3.5, kHot: 5, farIn: .7, farOut: 3, edge: 1.2, side: 1.5, sideEnd: 1, sideMax: 5.5, sideHold: 2.5, lead: .45, settle: 1.3};
+  /* План ближних ворот (24.12.2026): камера стоит там же (0; 26,6; 26,1), но смотрит на 2,7° ниже, угол обзора на 2° шире. Линия ближних
+     ворот была в 18 точках от нижнего края кадра: сами ворота и сетка прятались под плашкой тактики и за краем — гол, сейв и удар мимо
+     у этих ворот было не разглядеть. Теперь за линией ворот видно ещё ~2,6 м, дальняя лицевая — по-прежнему у верхнего края кадра */
+  if (CAMZ.on && P6M.nearOn) P6M.near3 = {el: .948, dist: 32.75, lz: 7.02, fov: 48};
+  const AIM_ACTS = new Set(['goal', 'save', 'miss', 'clear', 'corner', 'fk', 'pen']);   // эпизоды от бота, где команда a.t идёт на ворота (clear — её атаку выносят)
+  const SHOT_KINDS = new Set(['plain', 'power', 'place', 'curl', 'trick']);   // ball.kind удара по воротам (shoot() и удары «с лёта»)
+  function goalAim(nowC, shotFly) {                                // к каким воротам идёт атака с ударом: +1 ближние, −1 дальние, 0 — не идёт
+    const sd = t => Math.sign(Z3(goalOf(t).y)) || 0;
+    if (shotFly) return Math.sign(Z3(ball.ty)) || 0;
+    let act = typeof step !== 'undefined' && step && step.act;
+    if (!act && typeof queue !== 'undefined') { const nx = queue.find(q => q.act); act = nx && nx.act; }   // эпизод ещё в очереди — камера уже едет
+    if (act && AIM_ACTS.has(act.a) && (act.t === 0 || act.t === 1)) return sd(act.t);                // эпизод от бота: атака на ворота
+    if (typeof shotCam !== 'undefined' && shotCam && nowC < shotCam.until && (shotCam.goalT === 0 || shotCam.goalT === 1) && !shotCam.free && !shotCam.stands) return sd(shotCam.goalT);   // режиссёр держит в кадре мяч и ворота атакующих
+    if (typeof bg === 'undefined' || !bg || !bg.f || typeof holderP !== 'function') return 0;
+    const hp = holderP(); if (!hp) return 0;
+    if (bg.shot && typeof pendingKick !== 'undefined' && pendingKick && pendingKick.bg && hp.t !== bg.own) return sd(hp.t);   // замах удара между эпизодами
+    const live = typeof queue !== 'undefined' && !queue.length && (typeof step === 'undefined' || !step || step.tick);
+    return live && typeof shotFlow === 'function' && shotFlow(bg.f) && !bg.shot && bg.own === null && hp.t === bg.f.t ? sd(hp.t) : 0;   // удар назначен — команда идёт к воротам
+  }
   /* врезки на общем плане (только 3D-показ): офсайд — 1,8 с на бокового судью с поднятым флажком; новый файер — 2,4 с на трибуну
      (если в этот момент нет эпизода у ворот); потом — назад на общий план.
      23.12 (слово владельца: «слишком много файер показывают на трибунах»): на трибуну камера уходит не чаще раза в FLARE_CUT_GAP
@@ -555,7 +590,7 @@ async function start(C, ST, A, EXM) {
     let z = clamp(cam.z || 1, .6, 4);
     const dH = DR.h; if (D6P) z = Math.max(z, 1);                 // шаг 6п: дрон — отдельной добавкой ниже; основа — обычная камера матча
     const wide = typeof camMode !== 'undefined' && camMode === 'wide';
-    let az, el, dist, look, wideCam = false;
+    let az, el, dist, look, wideCam = false, zQuick = 0;         // zQuick — сглаживание «вдогонку», его назначает только «Умная» камера (CAMZ)
     if (SHOT === 'wide') { az = .12; el = .2; dist = 40 * FS; look = V(-19 - DX, 5.5, 0); }
     else if (SHOT === 'stands') { az = .95; el = .2; dist = 30; look = V(-16 - DX, 4, -10 * FS); }
     else if (window.__m3look) { const L = window.__m3look; az = L.az ?? .35; el = L.el ?? .25; dist = L.dist || 9; look = V(L.x, L.y ?? 1, L.z); }   // отладка: камера на точку
@@ -578,14 +613,54 @@ async function start(C, ST, A, EXM) {
         if (CAM3 === 'wide2') look.x += clamp(bx * .1, -1, 1) * FS, look.z += clamp((bz - P.lz) * .08, -1.2, 1.2) * FS;   // чуть ведёт за мячом (камера остаётся над проёмом крыши)
         if (CAM3 === 'wide3') {                                    // игра у ворот (мяч дальше 9 м от центра) — мягкий подъезд к той зоне
           // шаг 6о: ближняя штрафная на общем плане теперь у нижнего края — к ближним воротам подъезжаем раньше (8 м, обратно — ближе 6 м)
+          let s, G;
+          if (CAMZ.on) {                                           // 24.12: камера смотрит туда, где мяч будет (см. CAMZ)
+            const nowC = performance.now(), fly = typeof holder !== 'undefined' && !holder && nowC < ball.t0 + ball.d, shotFly = fly && SHOT_KINDS.has(ball.kind);
+            const zb = fly ? clamp(Z3(ball.ty), -19 * FS, 19 * FS) : bz + lead * .4, sb = Math.sign(zb) || 1;
+            const on = zb > 0 && P6M.nearOn ? P6M.nearOn : 9.5, offT = zb > 0 && P6M.nearOff ? P6M.nearOff : 7;
+            let aim = goalAim(nowC, shotFly);
+            if (aim < 0 && zb > (Z6M.tg < 0 ? CAMZ.farOut : -CAMZ.farIn) * FS) aim = 0;   // наезд на дальние ворота закрыл бы ближнюю половину, а мяч ещё там (и после гола — у центра); уже подъехали — держим, пока мяч не вернулся за центр (иначе камера качается)
+            const tgt = aim || (Math.abs(zb) > on * FS ? sb : Math.abs(zb) < offT * FS ? 0 : Z6M.tg === sb ? sb : 0);
+            // что обязано быть в кадре у нижнего края: мяч или точка его прилёта; при ударе по ближним воротам — их линия
+            const pk = typeof pendingKick !== 'undefined' && pendingKick;
+            const zNeed = aim > 0 && (shotFly || pk && pk.bg && typeof bg !== 'undefined' && bg.shot) ? 394 * K + .6 : zb + 1.5 * FS;
+            const eA = Math.atan2(camS.p.y - camS.l.y, Math.hypot(camS.p.x - camS.l.x, camS.p.z - camS.l.z));
+            const zVis = camS.init ? camS.p.z - camS.p.y / Math.tan(Math.min(1.5, eA + camera.fov * Math.PI / 360)) : 99;   // до какой линии виден газон у нижнего края
+            const hot = zNeed > zVis - CAMZ.edge * FS, e = tgt - Z6M.u;
+            let w = hot ? CAMZ.hot : aim ? CAMZ.aim : tgt ? CAMZ.in : CAMZ.out;
+            if (e * Z6M.v > 0) w = Math.max(w, Math.min(CAMZ.hot, Z6M.v / e));   // скорость уже набрана — «пружину» не отпускаем, иначе камера проскочит цель
+            for (let h = Math.min(dt, .25); h > 1e-5; h -= .02) { const q = Math.min(h, .02); Z6M.v += (w * w * (tgt - Z6M.u) - 2 * w * Z6M.v) * q; Z6M.u += Z6M.v * q; }
+            if (Math.abs(Z6M.u) > 1) { Z6M.u = Math.sign(Z6M.u); Z6M.v = 0; }
+            Z6M.tg = tgt; Z6M.hot = hot; Z6M.aim = !!aim; Z6M.side = Z6M.u < 0 ? -1 : 1; Z6M.s = Math.abs(Z6M.u); zQuick = hot ? CAMZ.kHot : aim ? CAMZ.kAim : 0;
+            s = Z6M.s; G = Z6M.u > 0 ? P6M.near3 : P6M.far3;
+          } else {
           const zb = bz + lead * .4, on = zb > 0 && P6M.nearOn ? P6M.nearOn : 9.5, offT = zb > 0 && P6M.nearOff ? P6M.nearOff : 7;
           const want = Math.abs(zb) > on * FS ? 1 : Math.abs(zb) < offT * FS ? 0 : Z6M.s > .5 ? 1 : 0, side = Math.sign(zb) || 1;
           if (want && Z6M.side !== side && Z6M.s > .05) Z6M.s = Math.max(0, Z6M.s - dt * .5); else { if (want) Z6M.side = side; Z6M.s = clamp(Z6M.s + (want ? dt * .45 : -dt * .35), 0, 1); }
-          const s = sm01(Z6M.s), G = Z6M.side > 0 ? P6M.near3 : P6M.far3;
+          s = sm01(Z6M.s); G = Z6M.side > 0 ? P6M.near3 : P6M.far3; Z6M.hot = Z6M.aim = false;
+          }
           // ближние ворота: камера наклоняется круче и опускается ближе; дальние — тот же край чаши, угол обзора уже (наезд).
           // В кадре остаётся вся ширина поля (не как ТВ), отъезд — так же плавно
           dist = lerp(dist, G.dist * FS, s); el = lerp(el, G.el, s); Z6M.fov = lerp(P.fov, G.fov, s);
           look.z = lerp(look.z, G.lz * FS, s); look.x = lerp(look.x, clamp(bx * .25, -2.5, 2.5) * FS, s);
+          if (CAMZ.on) {
+            /* Мяч у бровки ближней половины и у ближнего углового флажка — за боковым краем кадра: общий план на ближней половине
+               уже поля, план ближних ворот — ещё уже. Подача углового у ближних ворот и вбрасывания шли за кадром (замер: по 3–5 с
+               на каждый такой угловой). Камера сдвигается вбок ровно настолько, чтобы мяч — с упреждением по его ходу (CAMZ.lead, с) —
+               был не ближе CAMZ.side метров к краю кадра, и не дальше CAMZ.sideMax; мяч вернулся в поле — сдвиг сам сходит на нет */
+            const rem = ball.t0 + ball.d - performance.now(), fl = typeof holder !== 'undefined' && !holder && rem > 0, kq = fl ? Math.min(1, CAMZ.lead * 1000 / rem) : 0;
+            const qx = clamp(fl ? lerp(bx, X3(ball.tx), kq) : bx + clamp((cam.bvx || 0) * CAMZ.lead * K, -3, 3) * FS, -13.5 * FS, 13.5 * FS);
+            const qz = clamp(fl ? lerp(bz, Z3(ball.ty), kq) : bz, -19 * FS, 19 * FS);
+            const hw = (dist - (qz - look.z) * Math.cos(el)) * Math.tan(Z6M.fov * Math.PI / 360) * camera.aspect;   // полуширина кадра на газоне там, где мяч
+            const room = hw - (CAMZ.side + CAMZ.sideEnd * clamp((qz - 15 * FS) / (2 * FS), 0, 1)) * FS;   // у ближней лицевой запас больше: угол кадра занят кнопкой
+            const over = Math.abs(qx - look.x) - room, need = over > 0 ? Math.sign(qx - look.x) * Math.min(over, CAMZ.sideMax * FS) : 0;
+            /* Сдвиг набирается сразу (плавность даёт сглаживание камеры), а уходит медленно (CAMZ.sideHold, с): на фланге мяч то у бровки,
+               то в двух шагах от неё — камера не должна качаться за каждым касанием. Мяч ушёл к другому краю кадра — сдвиг отпускаем */
+            let sx = Z6M.sx || 0;
+            if (need && (need * sx <= 0 || Math.abs(need) > Math.abs(sx))) sx = need; else sx += (need - sx) * (1 - Math.exp(-dt / CAMZ.sideHold));
+            const back = Math.abs(qx - look.x - sx) - room; if (back > 0 && sx * (qx - look.x - sx) < 0) sx -= Math.sign(sx) * Math.min(Math.abs(sx), back);
+            Z6M.sx = Math.abs(sx) < .02 ? 0 : sx; look.x += Z6M.sx;
+          }
         }
         wideCam = true;
       }
@@ -638,7 +713,10 @@ async function start(C, ST, A, EXM) {
     if (FS > 1 && wideCam && !SHOT) { const r = pos.distanceTo(look) / dist; if (r < .995) fovW = 2 * Math.atan(Math.tan(fovW * Math.PI / 360) / r) * 180 / Math.PI; }
     if (Math.abs(camera.fov - fovW) > .01) { camera.fov = lerp(camera.fov, fovW, SHOT ? 1 : Math.min(1, dt * 4)); camera.updateProjectionMatrix(); }
     if (!camS.init || cam.cut3) { camS.p.copy(pos); camS.l.copy(look); camS.init = true; cam.cut3 = false; }
-    const k = SHOT || window.__m3focus || window.__m3look ? 1 : 1 - Math.exp(-dt * (wideCam ? 2.2 : 4));   // общий план — мягче, без дёрганья
+    /* общий план — мягче, без дёрганья; вдогонку за ударом — быстрее. Но только когда камера уже стоит на общем плане (CAMZ.settle, с):
+       возврат с крупного плана — пролёт через полстадиона, с быстрым сглаживанием он становился рывком (замер: до 3,4 м за кадр против 1,8) */
+    Z6M.wt = wideCam && !droneCam && CAM3 === 'wide3' ? Math.min(9, (Z6M.wt || 0) + dt) : 0;   // облёт дрона в перерыве и горизонтальный вид — как раньше
+    const k = SHOT || window.__m3focus || window.__m3look ? 1 : 1 - Math.exp(-dt * (wideCam ? (zQuick && Z6M.wt >= CAMZ.settle ? zQuick : CAMZ.k) : 4));
     camS.p.lerp(pos, k); camS.l.lerp(look, k);
     camera.position.copy(camS.p); camera.lookAt(camS.l);
   }
