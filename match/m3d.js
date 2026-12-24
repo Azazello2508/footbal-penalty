@@ -821,9 +821,15 @@ async function start(C, ST, A, EXM) {
   /* шаг 6к: доводка разведения — ПРОБА, по умолчанию выключена (?sep6k=1 — включить): лежащий во весь рост, ноги в обратной связи,
      в праздновании зазор 0,52. Замер на трёх матчах-зёрнах разницы не показал (разброс между прогонами больше эффекта) — см. README «Шаг 6к». */
   const SEP6K = Q.get('sep6k') === '1', LYD = .42, DGRP_6K = .52;
+  /* этап 20 (24.12): лежащего обходят — тело во весь рост включено у всех (?lyd=0 — выключить), остальное из шага 6к — по-прежнему проба */
+  const SEP_V = Q.get('sepv') === '0' ? 1e9 : 2.2;                 // м/с
+  const SMO = Q.get('smo') !== '0';                               // промежуточные позы (A.smooth в m3d_anim.js); ?smo=0 — выключить
+  const GLIDE = {on: Q.get('glide') !== '1', ms: 250, v: .8, back: 1.9, max: .9};      // лежащий не едет по газону; ?glide=1 — как раньше
+  const LYON = SEP6K || Q.get('lyd') !== '0';
+  const lying = f => { const h = wp(f, 'Hips'); return !!h && h.y < (f.lyH ? .62 : .5) && (f.lyH = true) || (f.lyH = false); };   // лежит или сидит на газоне — по показанному тазу (не по позе логики: после подката запись ещё доигрывает подъём)
   function separate(list, now, dt) {
     const out = new Map(), P = [];
-    for (const p of list) if (p.x > TUNNEL.x + 6) { const k = (p.t || 0) + ':' + p.s + ':' + p.n, f = figs.get(k); P.push({k, p, x: X3(p.x), z: Z3(p.y), ox: 0, oz: 0, h: holder === key(p.t, p.s), ly: SEP6K && f && f.ly || null}); }
+    for (const p of list) if (p.x > TUNNEL.x + 6) { const k = (p.t || 0) + ':' + p.s + ':' + p.n, f = figs.get(k); P.push({k, p, x: X3(p.x), z: Z3(p.y), ox: 0, oz: 0, h: holder === key(p.t, p.s), ly: LYON && f && f.ly || null}); }
     const grp = typeof crowd !== 'undefined' && crowd && (crowd.kind === 'celebrate' || crowd.kind === 'wall') ? crowd : null;
     if (SEP_ON && !window.__m3nosep) for (let it = 0; it < 4; it++) for (let i = 0; i < P.length; i++) for (let j = i + 1; j < P.length; j++) {
       const a = P[i], b = P[j]; let dx = (b.x + b.ox) - (a.x + a.ox), dz = (b.z + b.oz) - (a.z + a.oz), d = Math.hypot(dx, dz);
@@ -838,7 +844,7 @@ async function start(C, ST, A, EXM) {
     /* шаг 6к: лежащий игрок — не точка, а тело во весь рост (стопы → голова, по позе прошлого кадра). Раньше разводились только
        центры (таз), и стоящий рядом наступал на голову или ноги лежащего. Теперь стоящий отходит от ближайшей точки тела лежащего
        на 0,42 м (корпус + корпус + зазор), лежащий почти не двигается (он на газоне). Смещение — в тех же пределах 0,6 м. */
-    if (SEP_ON && SEP6K && !window.__m3nosep) for (let it = 0; it < 2; it++) for (const L of P) { if (!L.ly) continue;
+    if (SEP_ON && LYON && !window.__m3nosep) for (let it = 0; it < 2; it++) for (const L of P) { if (!L.ly) continue;
       const ax = L.x + L.ox + L.ly[0], az = L.z + L.oz + L.ly[1], bx = L.x + L.ox + L.ly[2], bz = L.z + L.oz + L.ly[3], vx = bx - ax, vz = bz - az, vv = vx * vx + vz * vz || 1;
       for (const O of P) { if (O === L || O.ly) continue;
         const ox = O.x + O.ox, oz = O.z + O.oz, s = clamp(((ox - ax) * vx + (oz - az) * vz) / vv, 0, 1), cx = ax + vx * s, cz = az + vz * s;
@@ -1262,15 +1268,30 @@ async function start(C, ST, A, EXM) {
       const so = SEPW.get(k) || ZERO2;
       const grow = Math.hypot(so[0], so[1]) > Math.hypot(f.ox || 0, f.oz || 0);     // расходятся быстро (0,05 с), возвращаются мягко (0,25 с)
       const sk = window.__m3instant ? 1 : Math.min(1, dt / (grow ? .05 : .25));   // __m3instant — для картинки «до/после» в одном кадре
-      f.ox = lerp(f.ox || 0, so[0], sk); f.oz = lerp(f.oz || 0, so[1], sk);   // плавно туда и обратно
-      f.x = X3(p.x) + f.ox; f.z = Z3(p.y) + f.oz; f.yaw = A.yawOf(p.ang || 0);
+      /* этап 20 (24.12, слово владельца «летания игроков»): замер — раздвигая тела, показ сдвигал игрока на 0,6–0,9 м за 0,08 с (до 17 м/с):
+         он «перелетал» в сторону. Теперь сдвиг — не быстрее SEP_V, как шаг в сторону */
+      { const ex = (so[0] - (f.ox || 0)) * sk, ez = (so[1] - (f.oz || 0)) * sk, e = Math.hypot(ex, ez), c = e > SEP_V * dt && !window.__m3instant ? SEP_V * dt / e : 1;
+        f.ox = (f.ox || 0) + ex * c; f.oz = (f.oz || 0) + ez * c; }
+      /* этап 20 (24.12, «летания игроков»): замер — после подката и падения запись ещё лежит или встаёт (до 1,6 с), а логика уже уводит игрока
+         бегом: лежащий ехал по газону 2–3 м. Теперь, пока таз у газона, показ держит его на месте (дальше скольжения GLIDE.v не едет), а когда
+         встал — догоняет своё место шагом (GLIDE.back). Не дальше GLIDE.max; вратаря, скачок положения и повтор не трогаем */
+      { const X0 = X3(p.x), Z0 = Z3(p.y), mx = X0 - (f.rX ?? X0), mz = Z0 - (f.rZ ?? Z0), m = Math.hypot(mx, mz); f.rX = X0; f.rZ = Z0;
+        let gx = f.gX || 0, gz = f.gZ || 0;
+        if (!GLIDE.on || f.t > 1 || p.gk || f.bench || m > 1.2 || Rp) gx = gz = 0;
+        else if (f.an.lowT && now - f.an.lowT > GLIDE.ms && !p.lie && !p.hurt) {   // унесённый на носилках едет вместе с ними
+          const free = Math.min(1, GLIDE.v * dt / Math.max(m, 1e-6)); gx -= mx * (1 - free); gz -= mz * (1 - free); }
+        else if (gx || gz) { const g = Math.hypot(gx, gz), s = Math.max(0, g - GLIDE.back * dt) / g; gx *= s; gz *= s; }
+        const g = Math.hypot(gx, gz); if (g > GLIDE.max) { gx *= GLIDE.max / g; gz *= GLIDE.max / g; }
+        f.gX = gx; f.gZ = gz; }
+      f.x = X3(p.x) + f.ox + f.gX; f.z = Z3(p.y) + f.oz + f.gZ; f.yaw = A.yawOf(p.ang || 0);
       f.down3 = !!F3.down; f.act3 = !!F3.active; f.fresh3 = !!p.fresh; f.gk3 = !!p.gk; f.lx = X3(p.x); f.lz = Z3(p.y);   // шаг 6к: для разведения и замера касаний
       // шаг 6ж: на общем плане — поза через кадр (фигуры мелкие; экономия процессора на телефоне)
       f.adt = (f.adt || 0) + dt;
       // шаг 6к: облегчённое качество — поза через кадр на любом плане; фигура вне кадра — раз в 4 кадра (её не видно, стопы и касания не нужны)
       const fr_ = (STAT.frames || 0) + (f.seed & 3), skipA = f.off && !F3.active && Q.get('q6k') !== '0' ? fr_ % 4 !== 0 : (C.wideCam || (Qt.tier < 2 && Q.get('q6k') !== '0')) && Qt.lowCpu !== false && fr_ % 2 !== 0;
       if (!skipA) { A.animate(C, f, p, F3, now, f.adt); f.adt = 0; }
-      f.posed = !skipA;                                         // поза в этом кадре посчитана заново (на общем плане — через кадр)
+      const mixd = SMO && A.smooth(f, !skipA, now);              // этап 20: между посчитанными позами — промежуточная
+      f.posed = !skipA || mixd;                                         // поза в этом кадре посчитана заново (на общем плане — через кадр)
       if (f.rimU) { const kk = kitOf(f.t), c = f.gk ? kk.gk.c1 : kk.c1, n = parseInt(c.slice(1), 16), lum = ((n >> 16) * .299 + ((n >> 8) & 255) * .587 + (n & 255) * .114) / 255;
         const wantA = (C.wideCam ? .34 : .16) * (lum < .25 ? 1.3 : .7); f.rimU.value.set(lum < .25 ? .85 : 1, lum < .25 ? .9 : 1, 1, lerp(f.rimU.value.w, wantA, Math.min(1, dt * 3))); }
       f.root.position.set(f.x, 0, f.z);
@@ -1279,7 +1300,7 @@ async function start(C, ST, A, EXM) {
         f.root.rotation.y = f.ry; }
       f.root.visible = true;
       if (!f.off || Q.get('q6k') === '0') footLock(f, dt, now);     // шаг 6к: вне кадра — не нужно; шаг 6г: стопы не тонут в газоне и не едут по нему
-      if (SEP6K && f.down3 && !f.off) { f.root.updateMatrixWorld(true); const h = wp(f, 'Head'), l = wp(f, 'LeftToeBase'), r = wp(f, 'RightToeBase');   // шаг 6к: тело лежащего — для разведения
+      if (LYON && !f.off && lying(f)) { f.root.updateMatrixWorld(true); const h = wp(f, 'Head'), l = wp(f, 'LeftToeBase'), r = wp(f, 'RightToeBase');   // шаг 6к: тело лежащего — для разведения
         f.ly = h && l && r ? [(l.x + r.x) / 2 - f.x, (l.z + r.z) / 2 - f.z, h.x - f.x, h.z - f.z] : null; } else f.ly = null;
       if (f.tuck && TOUCH_ON) for (const s of ['l', 'r']) {   // шаг 6д: рука, задевшая соседа, плавно прижимается к телу (поза покоя модели) и отпускается
         const w = f.tuck[s] || 0; if (w < .01) continue; const S_ = s === 'l' ? 'Left' : 'Right';
