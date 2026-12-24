@@ -160,7 +160,10 @@ const ACT = {
      теперь .15 (до метра). Запись, что кончается лёжа (defend_run_tackle), убрана — после неё вставали рывком. Отбор «в ноги» (poke) —
      выпад ногой стоя, а не падение на газон. «Схватился за голову» (headh) — жест, а не прыжок головой. Удар головой — без ускорения
      в 1,7 раза (прыжок был «пружиной»). */
-  slide: {clips: ['slide', 'soccer_tackle', 'soccer_tackle_2'], rm: .15, hit: true, lead: .45, rate: 1.25, persist: true},
+  /* этап 20 (24.12): у soccer_tackle до падения 0,6 с разбега, лежит до 1,6 с — касание приходилось на конец позы логики, а лежащий ехал дальше;
+     остался slide (падает сразу, через 1,4 с на ногах), для разнообразия — на левый и правый бок (flip). Падает не быстрее, чем человек:
+     до касания — скорость записи, встаёт чуть быстрее */
+  slide: {clips: ['slide'], rm: .15, hit: true, lead: .45, rate: 1, after: 1.35, flip: true, persist: true},
   /* 08.12, проверка глазами (покадрово): soccer_pass в роли отбора — мах ногой на уровне пояса рядом с соперником; вместо него короткий
      тычок (kneeing_soccerball). «Схватился за голову»: в sad_cover_face руки у лица только с 1,4 по 4,2 с записи, а жест логики длится
      2–4 с — половину времени фигура просто стояла; запись идёт с 1,1 с (from). В sad_frustration жеста почти нет (0,5 с) — убрана. */
@@ -330,8 +333,9 @@ function legSwing(f, side, k) {
   B[up].quaternion.copy(_ql.copy(p ? W_[p] : rig.topQ).invert().multiply(W_[up]));
   B[ft].quaternion.copy(_ql.copy(W_[lo]).invert().multiply(W_[ft]));
 }
-const HIP_OFF = .7, HIP_V = 3;   // тело от места игрока: не дальше (м) и не быстрее (м/с)
+const HIP_OFF = .7, HIP_V = 3, HIP_BACK = 1.5;   // тело от места игрока: не дальше (м) и не быстрее (м/с); назад к месту (этап 20) — шагом: после броска вратаря и подката тело возвращалось на 0,7 м за четверть секунды
 let _ql, _qm, _qw, _tmp, _v1, _v2, _v3, _qi;
+let _hp0 = null;            // таз последней посчитанной позы (в осях фигуры)
 function ensureTmp() { if (_ql) return; _ql = _qa(); _qm = _qa(); _qw = _qa(); _tmp = _qa(); _qi = _qa(); _qs = _qa(); _qy = _qa(); _va = new T.Vector3(); _vb = new T.Vector3(); _v1 = new T.Vector3(); _v2 = new T.Vector3(); _v3 = new T.Vector3(); }
 function pose(f, samples, actS, actW, low) {      // low — доля эпизода в низе тела (0 — ноги идут сами)
   ensureTmp();
@@ -399,8 +403,9 @@ function pose(f, samples, actS, actW, low) {      // low — доля эпизо
   { const ox = hp.x - rig.hipsRest.x, oz = hp.z - rig.hipsRest.z, m = Math.hypot(ox, oz), c = m > HIP_OFF ? HIP_OFF / m : 1, tx = ox * c, tz = oz * c;
     const nowT = performance.now(), gap = (nowT - (f.hoT || 0)) / 1000; f.hoT = nowT;
     if (f.hoX === undefined || !(gap < .3)) { f.hoX = tx; f.hoZ = tz; }
-    else { const ex = tx - f.hoX, ez = tz - f.hoZ, e = Math.hypot(ex, ez), lim = HIP_V * gap; if (e > lim) { f.hoX += ex / e * lim; f.hoZ += ez / e * lim; } else { f.hoX = tx; f.hoZ = tz; } }
+    else { const ex = tx - f.hoX, ez = tz - f.hoZ, e = Math.hypot(ex, ez), lim = (Math.hypot(tx, tz) < Math.hypot(f.hoX, f.hoZ) - .02 ? HIP_BACK : HIP_V) * gap; if (e > lim) { f.hoX += ex / e * lim; f.hoZ += ez / e * lim; } else { f.hoX = tx; f.hoZ = tz; } }
     hp.x = rig.hipsRest.x + f.hoX; hp.z = rig.hipsRest.z + f.hoZ; }
+  (_hp0 || (_hp0 = new T.Vector3())).copy(hp);
   const top = B[rig.top]; if (top) top.position.copy(_v2.copy(hp).sub(rig.topPos).applyQuaternion(_qi.copy(rig.topQ).invert()).divideScalar(rig.topScale));
   const S = f.an && f.an.snap;                 // этап 17: запись эпизода сменилась — поза доходит до новой от той, что была на экране
   if (S && S.t0 !== undefined) { const u = (performance.now() - S.t0) / S.ms;
@@ -410,7 +415,7 @@ function pose(f, samples, actS, actW, low) {      // low — доля эпизо
 /* этап 17: замер — когда одна запись эпизода сменяла другую (жест → жест, финт → пас, приём → пас), поза менялась за один кадр: руки и ноги
    перескакивали на 60–170°. Теперь при такой смене запоминается поза, что была на экране, и новая запись проступает из неё за SNAP_MS
    (удар — быстрее: касание мяча ждать нельзя). Голова и шея — отдельно: их ведёт взгляд (lookAt). */
-const SNAP_MS = 160, SNAP_KICK = 80;
+const SNAP_MS = 160, SNAP_KICK = 80, SNAP_UP = 340;      // поднимается с газона — не рывком
 function snapPose(f, ms) {
   if (!f.rig || !f.bones) return; ensureTmp();
   const an = f.an, B = f.bones, S = an.snap || (an.snap = {q: {}, p: null});
@@ -418,6 +423,30 @@ function snapPose(f, ms) {
   for (const k of f.rig.order) { const b = B[k]; if (!b || k === 'Head' || k === 'Neck') continue; (S.q[k] || (S.q[k] = _qa())).copy(L && L[k] || b.quaternion); }
   const top = B[f.rig.top]; if (top) (S.p || (S.p = new T.Vector3())).copy(top.position);
   S.t0 = performance.now(); S.ms = ms;
+}
+
+/* ---------------- промежуточная поза ----------------
+   Этап 20 (24.12, слово владельца «неуклюжие действия»): на общем плане поза считается через кадр (экономия процессора), и руки с ногами
+   менялись рывком раз в два кадра, а место игрока — каждый кадр: тело дёргалось относительно себя, на телефоне с 30 кадрами в секунду —
+   всего 15 поз в секунду. Считать каждый кадр дорого, а показать середину между двумя посчитанными позами почти ничего не стоит: в кадре
+   расчёта — середина, в следующем — сама новая поза. Отставание — один кадр. Взгляд, рука у соседа и замок стопы ложатся поверх. */
+const SMO_HEAD = 7;           // рад/с
+let _qh = null;
+export function smooth(f, fresh, now) {
+  const rig = f.rig, B = f.bones, top = B && rig && B[rig.top]; if (!top) return false;
+  const S = f.smo || (f.smo = {a: {}, b: {}, pa: new T.Vector3(), pb: new T.Vector3(), t: -1e9, n: 0, odd: false});
+  if (!fresh) { if (!S.n || now - S.t > 120 || now < S.t) return false;
+    for (const k of rig.order) if (B[k] && S.b[k]) B[k].quaternion.copy(S.b[k]);
+    top.position.copy(S.pb); S.odd = true; return true; }
+  const cont = S.n && S.odd && now - S.t < 120 && now >= S.t;     // прошлый кадр был без расчёта — показываем середину; считаем подряд — сразу новую
+  for (const k of rig.order) { const b = B[k]; if (!b) continue; const qb = S.b[k] || (S.b[k] = new T.Quaternion()), qa = S.a[k] || (S.a[k] = new T.Quaternion());
+    qa.copy(qb);
+    /* голова и шея при смене записи: у снимка позы (snapPose) их нет, и на ударе головой или жесте голова за кадр перескакивала на 35° —
+       теперь не быстрее SMO_HEAD (взгляд ложится поверх) */
+    if (S.n && now - S.t < 120 && now >= S.t && (k === 'Head' || k === 'Neck')) { _qh = (_qh || new T.Quaternion()).copy(b.quaternion); b.quaternion.copy(qa).rotateTowards(_qh, SMO_HEAD * (now - S.t) / 1000); }
+    qb.copy(b.quaternion); if (cont) b.quaternion.slerpQuaternions(qa, qb, .5); }
+  S.pa.copy(S.pb); S.pb.copy(top.position); if (cont) top.position.lerpVectors(S.pa, S.pb, .5);
+  S.t = now; S.n++; S.odd = false; return true;
 }
 
 /* ---------------- наклон корпуса по ускорению ----------------
@@ -499,7 +528,11 @@ export function animate(C, f, p, F3, now, dt) {
   if (down) pz = down === 'roll' ? 'roll' : p.lie || p.hurt ? 'hurt' : 'down';
   const pd = p.pose && now < p.pose.until ? p.pose : null;
   const token = pz ? pz + '|' + (pd ? pd.t0 : '') : null;
-  const diving = an.act && an.act.lie && !an.act.fadeOut && pz === 'carry';   // поймал в прыжке: сначала приземлится и встанет, потом — мяч у груди
+  /* этап 20: лежит или сидит после подката, а логика уже даёт новую позу (толкнул, замахал руками, схватился за голову) — раньше новая запись
+     ставила его на ноги за 0,13 с. Теперь сначала встаёт, потом — новая поза; падать дальше (сбили, перекат, ещё подкат) — можно сразу,
+     и мяч играет сразу: иначе пас или удар уходил от лежащего без движения ноги */
+  const lowStay = pz && an.lowK < .72 && an.act && !an.act.fadeOut && !an.act.keep && !/^(down|roll|hurt|getup|slide|dive|fish|reach|bike|plant|kick|pass|head|volley|throw)$/.test(pz) && now - (an.lowT || now) < 2600;
+  const diving = lowStay || an.act && an.act.lie && !an.act.fadeOut && pz === 'carry';   // поймал в прыжке: сначала приземлится и встанет, потом — мяч у груди
   if (token !== an.lastPz && !diving) {
     const prevPz = an.lastPz && an.lastPz.split('|')[0];
     an.lastPz = token;
@@ -587,7 +620,7 @@ export function animate(C, f, p, F3, now, dt) {
       a.name = 'standing_up'; a.t = 0; a.rate = 1.4; a.rm = 0; a.rmOutT = undefined; a.mirror = false; a.pz = 'getup'; c = MV.clips.standing_up; end = false; }
     if (end) { if (a.hold) a.t = c.dur; else a.fadeOut = true; }
     if (a.moveOut && sp > 2.2 && a.t > a.minT && !low) a.fadeOut = true;          // побежал после удара — запись уступает бегу
-    a.w = a.fadeOut ? a.w - dt / .22 : Math.min(1, a.w + dt / .1);
+    a.w = a.fadeOut ? a.w - dt / (gk && a.pz === 'throw' ? .45 : .22) : Math.min(1, a.w + dt / .1);
     if (a.w <= 0) an.act = null;
     else { actS = {name: a.name, t: Math.min(a.t, c.dur), mirror: a.mirror, rm: a.rmOutT !== undefined && a.t > a.rmOutT ? a.rm * (1 - sm((a.t - a.rmOutT) / Math.max(.01, c.dur - a.rmOutT))) : a.rm, loop: a.loop, wy: WARP_ON ? an.pY || 0 : 0}; actW = sm(a.w);
       /* этап 17: «только верх тела на ходу» — плавно и с запасом по скорости. Раньше жест во весь рост и «ноги идут сами» переключались за один
@@ -598,15 +631,17 @@ export function animate(C, f, p, F3, now, dt) {
   }
   an.legAct = actS ? actW * lowK : 0;        // доля эпизода в ногах: пока она мала, стопы на газоне держит замок (footIK в m3d.js)
   pose(f, L, actS, actW, lowK);
+  { const top = f.bones[f.rig.top], h = hipH(f, top); if (h >= .72) an.lowT = 0; else if (!an.lowT) an.lowT = now; an.lowK = h; }      // высота таза: 1 — стоит
   if (LEAN.on && p.t < 2) lean(f, th, sp, actS && !(an.act && an.act.upper === true) ? actW : 0, !!down, dt);   // жест и эпизод ведут корпус сами
 }
+const hipH = (f, top) => top && _hp0 ? _hp0.y / f.rig.hipsRest.y : 1;
 const sm = x => { x = clamp(x, 0, 1); return x * x * (3 - 2 * x); };
 const KICK_IN = .1;                         // удар без упора: сколько секунд записи до касания нога проходит за 0,06 с
 function startAct(f, pz, pd, gk, sp, now, prevPz, p) {
   const an = f.an, old = an.act, ow = old ? old.w : 0, on = old && old.name, ot = old ? old.t : 0;
   startAct0(f, pz, pd, gk, sp, now, prevPz, p);
   const a = an.act;
-  if (a && a !== old && ow > .3 && (a.name !== on || Math.abs(a.t - ot) > .05)) snapPose(f, a.pz === 'kick' || a.pz === 'pass' ? SNAP_KICK : SNAP_MS);
+  if (a && a !== old && ow > .3 && (a.name !== on || Math.abs(a.t - ot) > .05)) snapPose(f, (a.pz === 'kick' || a.pz === 'pass') && !(an.lowK < .72) ? SNAP_KICK : a.pz === 'getup' || a.pz === 'rise' ? SNAP_UP : SNAP_MS);
 }
 function startAct0(f, pz, pd, gk, sp, now, prevPz, p) {
   const an = f.an;
@@ -691,6 +726,7 @@ function startAct0(f, pz, pd, gk, sp, now, prevPz, p) {
       if (spec.rmOut && name !== 'gk_dive_run') A.rmOutT = c.dur * spec.rmOut; }
     else A.hold = true;
   }
+  if (spec.flip) A.mirror = ((f.seed >>> 2) + Math.floor((pd ? pd.t0 : now) / 997)) % 2 === 1;
   A.ts = A.t; an.act = A;
 }
 
