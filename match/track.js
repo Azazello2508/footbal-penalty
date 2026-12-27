@@ -1,4 +1,4 @@
-/* Показ живой симуляции (этап 1, 27.12.2026): телефон ничего не решает — проигрывает запись, которую прислал сервер.
+/* Показ живой симуляции (этапы 1–2, 27.12.2026): телефон ничего не решает — проигрывает запись, которую прислал сервер.
    Сервер считает матч по 10 секунд вперёд (app/sim/) и шлёт куски {type:'sim', recs, at, …}; at — на какой секунде записи
    сейчас все. Страница плавно ставит по записи игроков, судью и мяч в те же переменные, что читают 2D и 3D (players, ref,
    ball, holder), а позы — удар, приём, выпад, прыжок вратаря — по меткам записи. Логика сцены (updatePlay, lifeTick) в это
@@ -32,12 +32,36 @@ const T = now => (now + off) / 1000;                                   // сек
 
 /* Позы раньше касания: запись движения доходит до мяча не сразу, поэтому поза начинается за lead секунд до метки. */
 const LEAD = {poke: .14, head: .27, reach: .3};
+/* Касания (этап 2, 27.12, слово владельца «удар не совпадает с мячом»): запись знает их заранее — где и когда нога встретит мяч и куда он
+   уйдёт. Замах начинается за lead секунд, чтобы нога пришла к мячу ровно в этот миг (раньше запись удара запускалась, когда мяч уже летел),
+   а m3d.js дотягивает стопу до мяча (touchIK). touch[игрок] — касания по порядку: at — секунда записи, x, y, h — мяч в единицах сцены,
+   dir — куда уйдёт. Удар и толчок при ведении мяч начинает на том же шаге (точка касания — шаг раньше), приём — кончает. */
+const SWING = {shot: .34, pass: .28}, FIRST = {kick: 1, dr: 1, won: 1}, touch = {};
+SIM.touch = (k, strike) => {                                           // ближайшее касание; strike — ближайший будущий удар или пас
+  const a = touch[k]; if (!a || off === null) return null;
+  const t = T(performance.now()); while (a.length && a[0].at < t - .5) a.shift();
+  let best = null; for (const c of a) { if (c.at > t + .5) break; if (strike && !(c.strike && c.at > t)) continue; if (strike) { best = c; break; } if (!best || Math.abs(c.at - t) < Math.abs(best.at - t)) best = c; }
+  if (best) best.dt = best.at - t;
+  return best;
+};
+function addTouch(r, e) {
+  const [n, kind, t, s, a] = e, i = Math.max(0, n - (FIRST[kind] || 0)), B = r.B, j = Math.min(r.n, i + 1), i0 = Math.max(0, i - 1), k = key(t, s), out = FIRST[kind];
+  const c = {at: r.t0 + i / HZ, x: CX + B[0][i] * U, y: CY + B[1][i] * U, h: B[2][i] / 100 * HU, kind: kind === 'kick' ? a : kind, strike: kind === 'kick', out,
+    dir: out ? Math.atan2(B[1][j] - B[1][i], B[0][j] - B[0][i]) : Math.atan2(B[1][i] - B[1][i0], B[0][i] - B[0][i0]), foot: null};
+  const L = touch[k] || (touch[k] = []); L.push(c); L.sort((p, q) => p.at - q.at);
+  return {c, prev: L[L.indexOf(c) - 1]};
+}
 function setPose(t, s, k, ms, dir) { const p = players[key(t, s)]; if (p) pose(p, k, ms, dir); }
+const a_ = e => e[4];
 function addPlan(r) {
   const at = (n, lead) => r.t0 + n / HZ - (lead || 0);
   for (const e of r.ev) {
     const [n, kind, t, s] = e;
     plan.push({at: at(n), e, r});
+    if (kind === 'kick' && a_(e) !== 'throw') {                          // замах — заранее; отдал в касание — сразу после приёма
+      const shot = e[4] === 'shot', {c, prev} = addTouch(r, e), lead = Math.min(shot ? SWING.shot : SWING.pass, prev ? Math.max(.12, c.at - prev.at - .04) : 9);
+      plan.push({at: c.at - lead, run: () => setPose(t, s, 'kick', (lead + (shot ? .3 : .16)) * 1000)});
+    } else if (kind === 'dr' || kind === 'trap' && e[4] !== 'chest' || kind === 'won' || kind === 'miss') addTouch(r, e);
     if (kind === 'poke') plan.push({at: at(n, LEAD.poke), run: () => setPose(t, s, 'poke', 450)});
     else if (kind === 'head') plan.push({at: at(n, LEAD.head), run: () => setPose(t, s, 'head', 620)});
     else if ((kind === 'save' || kind === 'take') && !r.ev.some(q => q[1] === 'dive' && q[2] === t && q[0] <= n && n - q[0] < 18))
@@ -58,13 +82,14 @@ function act(e, late, r) {                                             // мет
   if (kind === 'goal') score(b);
   if (kind === 'w' && t === 'final') { done = true; if (shown) shown.phase = S.phase = 'final'; renderBoard(); label('Финальный свисток', 2600); if (!late) whistle(true); sendFinal(); return; }
   if (late) return;
-  if (kind === 'wind') { if (a === 'throw') setPose(t, s, 'throw', b * 50 + 260); else if (b >= 3) setPose(t, s, 'plant', b * 50 + 20); }
+  if (kind === 'wind') { if (a === 'throw') setPose(t, s, 'throw', b * 50 + 260); }
   else if (kind === 'kick') {
     holder = null;
     const tx = CX + b * 100 * U, ty = CY + c * 100 * U, dist = Math.hypot(tx - ball.x, ty - ball.y);
     Object.assign(ball, {fx: ball.x, fy: ball.y, tx, ty, t0: now, d: Math.max(120, dist / Math.max(20, d * 100 * U * .9) * 1000), kind: a === 'shot' ? 'power' : 'pass', recv: null});
-    if (a !== 'throw') { setPose(t, s, 'kick', a === 'shot' ? 620 : 360); kick(); }
+    if (a !== 'throw') kick();
     if (a === 'shot') { SIM.shots = (SIM.shots || 0) + 1; }
+  } else if (kind === 'feint') { const p = players[k]; if (p) p.feint = {dir: a, until: now + 500};      // обводка: показал в одну сторону, рывок — в другую
   } else if (kind === 'dive') { setPose(t, s, 'dive', 900, a); }
   else if (kind === 'save') { if (a !== 'slip') { label(a === 'catch' ? '🧤 Поймал' : '🧤 Отбил', 1300); roarSoft(); } }
   else if (kind === 'wide') label('Мимо', 1300);
@@ -109,6 +134,7 @@ SIM.tick = now => {
   const r = recs.find(q => t < q.t0 + q.n / HZ) || last;
   if (entered !== r.i) enter(r);
   while (plan.length && plan[0].at <= t) { const q = plan.shift(), late = t - q.at > .6; if (q.run) { if (!late) q.run(); } else act(q.e, late, q.r); }
+  SIM.at = t;                                                          // какая секунда записи на экране сейчас
   const f = Math.max(0, (t - r.t0) * HZ), i = Math.min(r.n - 1, Math.floor(f)), u = Math.min(1, f - i), B = r.B;
   const jump3 = Math.hypot(B[0][i + 1] - B[0][i], B[1][i + 1] - B[1][i]) > 220, bu = jump3 ? 1 : u;       // подали другой мяч — не летит через поле
   ball.x = CX + (B[0][i] + (B[0][i + 1] - B[0][i]) * bu) * U; ball.y = CY + (B[1][i] + (B[1][i + 1] - B[1][i]) * bu) * U;
@@ -137,12 +163,12 @@ SIM.tick = now => {
 
 SIM.msg = m => {
   const now = performance.now(), full = !!m.full;
-  if (full && m.id !== SIM.id) { recs.length = 0; plan = []; off = null; entered = -1; done = false; holder = null; }
+  if (full && m.id !== SIM.id) { recs.length = 0; plan = []; for (const k in touch) delete touch[k]; off = null; entered = -1; done = false; holder = null; }
   SIM.id = m.id;
   if (!SIM.on) {                                                        // вошли: сцена переходит на запись целиком
     SIM.on = true; queue = []; step = null; focus = {}; crowd = null; restart = null; throwIn = null; pendingKick = null; replay = null;
     S = m.recs[0].state; shown = JSON.parse(JSON.stringify(S)); syncLineup(S); renderBoard(); note('');
-    document.body.classList.add('sim'); label('🧪 Живая симуляция · этап 1', 3000);
+    document.body.classList.add('sim'); label('🧪 Живая симуляция · этап 2', 3000);
   }
   for (const r of m.recs) {
     if (recs.some(q => q.i === r.i) || r.i < entered) continue;
@@ -157,6 +183,6 @@ SIM.msg = m => {
   if (off === null || Math.abs(want - off) > 1500) off = want; else if (want > off) off += Math.min(LEAD_MAX, want - off);
   if (full) { const t = T(now); plan = plan.filter(q => { if (q.at >= t - .2) return true; if (q.e) act(q.e, true, q.r); return false; }); }
 };
-SIM.info = () => ({t: off === null ? null : T(performance.now()), have: recs.map(r => r.i), entered, stalls: SIM.stalls || 0, plan: plan.length, done});
+SIM.info = () => ({t: off === null ? null : T(performance.now()), have: recs.map(r => r.i), entered, stalls: SIM.stalls || 0, plan: plan.length, done, at: SIM.at});
 for (const m of SIM.q.splice(0)) SIM.msg(m);
 })();
