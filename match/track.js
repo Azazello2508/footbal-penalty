@@ -168,7 +168,7 @@ SIM.msg = m => {
   if (!SIM.on) {                                                        // вошли: сцена переходит на запись целиком
     SIM.on = true; queue = []; step = null; focus = {}; crowd = null; restart = null; throwIn = null; pendingKick = null; replay = null;
     S = m.recs[0].state; shown = JSON.parse(JSON.stringify(S)); syncLineup(S); renderBoard(); note('');
-    document.body.classList.add('sim'); label('🧪 Живая симуляция · этап 2', 3000);
+    document.body.classList.add('sim'); label('🧪 Живая симуляция · этап 3', 3000);
   }
   for (const r of m.recs) {
     if (recs.some(q => q.i === r.i) || r.i < entered) continue;
