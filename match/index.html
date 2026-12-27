@@ -324,6 +324,7 @@ function at(t, depth, xf) {
   const y = t === 0 ? H - M - depth * (H - 2 * M) : M + depth * (H - 2 * M);
   return {x, y};
 }
+const SIM = window.SIM = {on: false, load: false, q: [], msg: null, tick: null};   // живая симуляция: см. simMsg и track.js
 const goalOf = t => ({x: W / 2, y: t === 0 ? M : H - M});        // ворота, которые атакует команда t
 const CENTER = {x: W / 2, y: H / 2};
 
@@ -7699,7 +7700,7 @@ function inView(x, y, r) {                          // точка (с запас
   return Math.abs(x - cam.x) < (co * HW1 + si * HH1 / sq) / cam.z * pad + r && Math.abs(y - cam.y) < (si * HW1 + co * HH1 / sq) / cam.z * pad + r;
 }
 function camIdle(now) {                              // в спокойной игре — изредка показать трибуны
-  if (!camOn || shotCam || waveCam(now) || !stands || S.phase !== 'play' || stopped) return;
+  if (SIM.on || !camOn || shotCam || waveCam(now) || !stands || S.phase !== 'play' || stopped) return;
   if (!nextPan) { nextPan = now + rnd(35000, 55000); return; }
   if (now < nextPan || queue.length || (step && step.act)) return;
   nextPan = now + rnd(60000, 100000);               // трибуны — изредка: раз в 60–100 сек на 3,5 сек
@@ -8444,8 +8445,7 @@ function frame3d(now) {
 function frame(now) {
   requestAnimationFrame(frame);
   perfTick(now);
-  updatePlay(now);
-  lifeTick(now);
+  if (SIM.on) SIM.tick(now); else { updatePlay(now); lifeTick(now); }   // живая симуляция: сцена не решает, а проигрывает запись сервера
   if (!pitchImg || textOnly) return;               // 📝 только текст — поле не рисуем (экономия батареи)
   if (M3D.on && !M3D.both) { frame3d(now); return; }   // 3D-матч включён (только администратор)
   const R = replay ? replaySample(now) : null, live = R && {bx: ball.x, by: ball.y, bh: ball.h, rx: ref.x, ry: ref.y};
@@ -9191,6 +9191,15 @@ const LOCAL = ['localhost', '127.0.0.1'].includes(location.hostname);
 const WS_BASE = LOCAL && Q.get('ws') ? Q.get('ws') : DUEL_WS;
 const INIT = (TG && TG.initData) || (LOCAL ? Q.get('init') || '' : '');
 let ws = null, retry = 0, ended = false;
+/* Живая симуляция (27.12.2026, этап 1): запись матча присылает сервер ({type:'sim'}), показывает track.js. Файл грузится только
+   по такому сообщению — в обычных матчах страница о нём не знает. */
+function simMsg(m) {
+  if (SIM.msg) { SIM.msg(m); return; }
+  SIM.q.push(m); if (SIM.load) return;
+  SIM.load = true; const s = document.createElement('script'); s.src = 'track.js';
+  s.onerror = () => { SIM.load = false; note('Не загрузился показ симуляции — откройте матч ещё раз'); };
+  document.body.appendChild(s);
+}
 function connect() {
   note(S ? 'Переподключаемся…' : 'Подключаемся к матчу…');
   ws = new WebSocket(WS_BASE.replace(/^http/, 'ws') + '/rooms/' + encodeURIComponent(ROOM) + '/player');
@@ -9214,6 +9223,7 @@ function connect() {
     else if (m.type === 'bot_left') note('Бот переподключается — матч продолжится, подождите…');
     else if (m.type === 'hint') showTip(m.text);
     else if (m.type === 'learn') onLearn(m);
+    else if (m.type === 'sim') simMsg(m);
     else if (m.type === 'm3d') { if (m.on === true) m3dAllow(m.auto === true); }   // 3D-матч: кнопку открывает только сервер (с 02.12.2026 — всем игрокам; auto — сразу в 3D)
   };
   ws.onclose = e => {
