@@ -1075,6 +1075,32 @@ async function start(C, ST, A, EXM) {
     }
     if (dp) { f.root.position.y -= dp; for (const n of ['h', 'n', 'hd', 'lh', 'rh', 'lu', 'ru']) if (B_[n]) B_[n].y -= dp; }
   }
+  /* Нога достаёт мяч (27.12, слово владельца «удар не совпадает с касанием мяча»; только в живой симуляции: там касание известно заранее —
+     SIM.touch в track.js). Замер до правки: в миг паса или удара стопа в 49 см от мяча, ближе 15 см — ни разу. Теперь к касанию носок
+     приходит к мячу с той стороны, откуда бьют (у приёма — откуда мяч прилетел бы в ногу), тем же дотягиванием ноги, что и замок стопы (legIK),
+     и плавно отпускается. Дальше TIK.max нога не тянется. ?touchik=0 — выключить. */
+  const TIK = {on: Q.get('touchik') !== '0', pre: .17, post: .11, max: .9, tau: .022};
+  const _tk = {dx: 0, dy: 0, dz: 0, yo: 0, gy: 0};
+  function touchIK(f, p, dt) {
+    if (!TIK.on || !window.SIM || !SIM.on || !SIM.touch || f.t > 1 || f.down3 || !f.bones.LeftToeBase || !f.bones.RightToeBase) return;
+    const c = SIM.touch(p.t + ':' + p.s), k = f.tik || (f.tik = {w: 0, x: 0, y: 0, z: 0, i: 1, c: null});
+    let w = 0;
+    if (c && c.dt < TIK.pre && c.dt > -TIK.post) w = c.dt > 0 ? sm01(1 - c.dt / TIK.pre) : sm01(1 + c.dt / TIK.post);
+    if (w <= 0 && k.w < .01) { k.w = 0; k.c = null; return; }
+    f.root.updateMatrixWorld(true);
+    if (c && w > 0) {
+      const a = f.bones.LeftToeBase.matrixWorld.elements, b = f.bones.RightToeBase.matrixWorld.elements, bx = X3(c.x), bz = Z3(c.y);
+      if (k.c !== c) { k.c = c; const i = c.foot ? (c.foot === 'R' ? 1 : 0) : Math.hypot(a[12] - bx, a[14] - bz) < Math.hypot(b[12] - bx, b[14] - bz) ? 0 : 1; if (i !== k.i) k.w = 0; k.i = i; }
+      const ux = c.out ? -Math.cos(c.dir) : f.x - bx, uz = c.out ? -Math.sin(c.dir) : f.z - bz, l = Math.hypot(ux, uz) || 1, r = .13;
+      k.x = bx + ux / l * r; k.z = bz + uz / l * r; k.y = clamp(c.h * HK + .05, .045, .75);
+    }
+    k.w += (w - k.w) * (1 - Math.exp(-dt / TIK.tau));
+    const T_ = (k.i ? f.bones.RightToeBase : f.bones.LeftToeBase).matrixWorld.elements;
+    let dx = (k.x - T_[12]) * k.w, dy = (k.y - T_[13]) * k.w, dz = (k.z - T_[14]) * k.w; const d = Math.hypot(dx, dy, dz), m = d > TIK.max ? TIK.max / d : 1;
+    if (d < .004) return;
+    _tk.dx = dx * m; _tk.dy = dy * m; _tk.dz = dz * m;
+    if (legIK(f, k.i, _tk, 0, false)) f.bodyAt = -1;
+  }
   function footLock(f, dt, now) {
     if (f.t > 1 || f.bench || f.staff || !f.bones.LeftToeBase || (!FL_ON && !STATQ)) return;
     if (FIK.on && f.ik === undefined) f.ik = IKB.every(n => f.bones[n]) && f.bones.RightToeBase && f.bones.LeftUpLeg.parent
@@ -1299,7 +1325,7 @@ async function start(C, ST, A, EXM) {
         if (f.ry === undefined || f.ysJ || !YAW6P) f.ry = tg; else f.ry += clamp(Math.atan2(Math.sin(tg - f.ry), Math.cos(tg - f.ry)), -YAW_TOP * dt, YAW_TOP * dt);
         f.root.rotation.y = f.ry; }
       f.root.visible = true;
-      if (!f.off || Q.get('q6k') === '0') footLock(f, dt, now);     // шаг 6к: вне кадра — не нужно; шаг 6г: стопы не тонут в газоне и не едут по нему
+      if (!f.off || Q.get('q6k') === '0') { footLock(f, dt, now); touchIK(f, p, dt); }     // шаг 6к: вне кадра — не нужно; шаг 6г: стопы не тонут в газоне и не едут по нему
       if (LYON && !f.off && lying(f)) { f.root.updateMatrixWorld(true); const h = wp(f, 'Head'), l = wp(f, 'LeftToeBase'), r = wp(f, 'RightToeBase');   // шаг 6к: тело лежащего — для разведения
         f.ly = h && l && r ? [(l.x + r.x) / 2 - f.x, (l.z + r.z) / 2 - f.z, h.x - f.x, h.z - f.z] : null; } else f.ly = null;
       if (f.tuck && TOUCH_ON) for (const s of ['l', 'r']) {   // шаг 6д: рука, задевшая соседа, плавно прижимается к телу (поза покоя модели) и отпускается
@@ -1434,12 +1460,14 @@ async function start(C, ST, A, EXM) {
     if (hf && hf.ox !== undefined) for (const f of figs.values()) if (f.used && f.t < 2 && f.t !== hf.t && !f.staff && !f.bench && f.ox !== undefined) {    // единоборство: соперник рядом с владельцем — на каком расстоянии в 3D
       const dl = Math.hypot(X3(players[holder].x) - (f.x - f.ox), Z3(players[holder].y) - (f.z - f.oz)); if (dl > 1.0) continue;
       const dv = Math.hypot(hf.x - f.x, hf.z - f.z); const D = SEPST.duel || (SEPST.duel = {n: 0, sum: 0, max: 0, sumL: 0}); D.n++; D.sum += dv; D.sumL += dl; D.max = Math.max(D.max, dv); }
-    if (hf && (hf.ox || hf.oz)) bo = {x: X3(ball.x) + hf.ox, z: Z3(ball.y) + hf.oz, y: .11 + Math.max(0, ball.h || 0) * C.HK, w: 1};   // мяч идёт вместе с ведущим
+    const LIVE = !!(window.SIM && SIM.on);                       // живая симуляция: мяч всегда там, где он по записи, — к нему идёт нога (touchIK), а не он к ноге
+    if (hf && !LIVE && (hf.ox || hf.oz)) bo = {x: X3(ball.x) + hf.ox, z: Z3(ball.y) + hf.oz, y: .11 + Math.max(0, ball.h || 0) * C.HK, w: 1};   // мяч идёт вместе с ведущим
     if (hf && hf.root.visible) {
       const a = hf.an.act, L = hf.an.loco[hf.an.loco.length - 1];
       let w = 0;
       if (a && /^rohr_feint/.test(a.name)) { const mk = C.MV.clips[a.name].marks || {}; w = sm01((a.t - (mk.in || 0)) / .12) * sm01(((mk.out || 9) - a.t) / .15) * Math.min(1, a.w * 1.5); }
       else if (L && /^rohr_dribble/.test(L.name)) w = L.w * (a && !a.fadeOut ? 1 - a.w : 1);
+      if (LIVE) w = 0;
       if (w > .01 && !(bo && w < .01)) {
         hf.root.updateMatrixWorld(true);
         const pr = stad.ballMesh.position, tl = hf.bones.LeftToeBase || hf.bones.LeftFoot, tr = hf.bones.RightToeBase || hf.bones.RightFoot;
