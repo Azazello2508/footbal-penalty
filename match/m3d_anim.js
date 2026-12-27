@@ -611,7 +611,8 @@ export function animate(C, f, p, F3, now, dt) {
       if (Math.hypot(ball.tx - ball.fx, ball.ty - ball.fy) > 20) an.kick = {dir: Math.atan2(ball.tx - ball.fx, ball.ty - ball.fy), until: now + 450, lim: kickLim(sp)};
     }
     if (a.afterT !== undefined && a.t >= a.afterT) { a.rate = a.after; a.afterT = undefined; }   // нырок: поза логики кончилась — доигрывает падение и подъём
-    a.t += dt * (a.boostTo !== undefined && a.t < a.boostTo ? a.boost : a.rate);
+    if (a.tc && a.tc.at > SIM.at) a.t += clamp(a.tcHit - (a.tc.at - SIM.at) * a.tcRate - a.t, 0, dt * 2);   // живая симуляция: запись идёт по секунде, что на экране, — касание точно в свой миг при любой частоте кадров
+    else a.t += dt * (a.boostTo !== undefined && a.t < a.boostTo ? a.boost : a.rate);
     if (a.loop) a.t %= c.dur;
     if (a.tMax !== undefined) a.t = Math.min(a.t, a.tMax);
     let end = !a.loop && a.t >= (a.tEnd !== undefined ? a.tEnd : c.dur);
@@ -655,7 +656,10 @@ function startAct0(f, pz, pd, gk, sp, now, prevPz, p) {
   if (pz === 'getup') { const n = an.act && an.act.name === 'fall_back' ? 'get_up_back' : 'standing_up'; an.act = {name: MV.clips[n] ? n : 'standing_up', t: 0, rate: 1.3, w: 1, rm: 0, pz}; return; }
   let spec = ACT[pz];
   if (!spec) return;
-  if (pz === 'kick' && pd && pd.until - pd.t0 <= 380 && !gk) spec = ACT.pass;
+  /* живая симуляция (27.12): касание известно заранее (webapp/match/track.js) — замах идёт к нему со своей скоростью, удар приходится на миг,
+     когда нога у мяча, и бьют с той ноги, у которой он окажется */
+  const TC = pz === 'kick' && p && window.SIM && SIM.on && SIM.touch ? SIM.touch(p.t + ':' + p.s, true) : null, tch = TC && TC.dt > .03 ? TC : null;
+  if (pz === 'kick' && pd && (tch ? tch.kind !== 'shot' : pd.until - pd.t0 <= 380) && !gk) spec = ACT.pass;
   let name = gk && spec.gk ? seedPick(f, spec.gk) : seedPick(f, spec.clips, spec.style ? 0 : Math.floor((pd ? pd.t0 : now) / 997));
   if (!MV.clips[name] && spec.alt) name = seedPick(f, spec.alt, Math.floor(now / 997));
   if (window.__m3feint && pz === 'feint' && MV.clips[window.__m3feint]) name = window.__m3feint;   // отладка раскадровок
@@ -686,7 +690,8 @@ function startAct0(f, pz, pd, gk, sp, now, prevPz, p) {
   } else if (spec.hit) {                             // удар: касание — в момент удара логики
     const hit = spec.hitAt !== undefined ? spec.hitAt : c.hit || c.dur * .45;
     const lead = spec.at !== undefined && pd ? clamp((pd.t0 + spec.at * (pd.until - pd.t0) - now) / 1000, .06, 1) : 0;   // сколько до касания по логике
-    if (prevPlant && prevPlant.name === name) {       // удар после упора — с того же места записи; до касания не дольше 0,06 с (как без упора)
+    if (tch) { A.rate = clamp(hit / tch.dt, .75, 1.25); A.t = Math.max(0, hit - tch.dt * A.rate); A.afterT = hit; A.after = 1; A.tc = tch; A.tcHit = hit; A.tcRate = A.rate; }
+    else if (prevPlant && prevPlant.name === name) {       // удар после упора — с того же места записи; до касания не дольше 0,06 с (как без упора)
       A.t = Math.max(prevPlant.t, hit - KICK_IN); A.w = prevPlant.w; A.mirror = prevPlant.mirror;
       if (A.t < hit - .065) { A.boost = (hit - A.t) / .06; A.boostTo = hit; } }
     /* этап 5: видно, как нога идёт к мячу, касание — так же через 0,06 с. Этап 17: за эти 0,06 с проходит 0,1 с записи, а не 0,15 —
@@ -714,9 +719,12 @@ function startAct0(f, pz, pd, gk, sp, now, prevPz, p) {
   if ((spec.style || spec.foot) && !gk && p && typeof ball !== 'undefined') {
     /* этап 5: бьёт той ногой, с чьей стороны мяч (запись — зеркалом; замер: стопа в момент удара в среднем 0,45–0,6 м от мяча),
        и корпус — к цели удара, если мяч уже летит (поза удара и вылет мяча логика ставит в одном кадре) */
-    if (!prevPlant) { const th = f.root.rotation.y, dX = ball.x - p.x, dY = ball.y - p.y, bx = dX * Math.cos(th) - dY * Math.sin(th);
-      const foot = (c.marks && c.marks.foot) || KICK_FOOT[name] || 'R', want = bx > 1.3 ? 'L' : bx < -1.3 ? 'R' : foot; A.mirror = want !== foot; }
-    if (spec.style && pz !== 'plant' && performance.now() - (ball.t0 || 0) < 150 && Math.hypot(ball.tx - ball.fx, ball.ty - ball.fy) > 20) an.kick = {dir: Math.atan2(ball.tx - ball.fx, ball.ty - ball.fy), until: now + 450, lim: kickLim(sp)};
+    if (!prevPlant) { let th = f.root.rotation.y;
+      if (tch) { const m = Math.min(kickLim(sp), YAW_KICK * .7 * tch.dt); th += clamp(wrapA(Math.atan2(Math.cos(tch.dir), Math.sin(tch.dir)) - th), -m, m); }   // к касанию корпус успеет довернуться к цели — нога по тому, где мяч окажется тогда
+      const dX = (tch || ball).x - p.x - (tch ? p.ux * tch.dt : 0), dY = (tch || ball).y - p.y - (tch ? p.uy * tch.dt : 0), bx = dX * Math.cos(th) - dY * Math.sin(th);
+      const foot = (c.marks && c.marks.foot) || KICK_FOOT[name] || 'R', want = bx > 1.3 ? 'L' : bx < -1.3 ? 'R' : foot; A.mirror = want !== foot; if (tch) tch.foot = want; }
+    if (tch) an.kick = {dir: Math.atan2(Math.cos(tch.dir), Math.sin(tch.dir)), until: now + tch.dt * 1000 + 220, lim: kickLim(sp)};
+    else if (spec.style && pz !== 'plant' && performance.now() - (ball.t0 || 0) < 150 && Math.hypot(ball.tx - ball.fx, ball.ty - ball.fy) > 20) an.kick = {dir: Math.atan2(ball.tx - ball.fx, ball.ty - ball.fy), until: now + 450, lim: kickLim(sp)};
   }
   if (spec.side && pd) {                              // прыжок вратаря: в сторону удара (dir — по x поля), запись — зеркалом при надобности
     const want = pd.dir || 1, lxs = want * Math.cos(f.yaw), cdx = c.dh[0];
@@ -759,6 +767,7 @@ function visualEvents(f, p, an, isHolder, sp, lx, lz, now, K, gk) {
   }
   if (!isHolder) { an.turnRef = null; return; }
   if (p.feint && p.feint.until > now && an.feintTok !== p.feint) {             // финт логики (feint.dir: −1/1 по x поля)
+    if (window.SIM && SIM.on && sp >= FEINT_V) return;          // в записи он как раз притормаживает — финт начнётся, когда замедлится
     an.feintTok = p.feint; if (sp < FEINT_V) { p.fdir = p.feint.dir || 1; startAct(f, 'feint', null, gk, sp, now, null, p); } return;
   }
   if (busy || sp < 1.2 || (an.lastFeint || 0) + 1800 > now) return;
@@ -768,6 +777,7 @@ function visualEvents(f, p, an, isHolder, sp, lx, lz, now, K, gk) {
   if (dy > 2.1) { an.lastFeint = now; an.turnRef = null;
     if (sp > 1.8 && Math.abs(now - (an.lastSpin || -1e9)) > SPIN_GAP) { an.lastSpin = now; startAct(f, 'spin', null, gk, sp, now, null, p); } return; }
   if (sp >= FEINT_V) return;
+  if (window.SIM && SIM.on) return;                             // живая симуляция: финт — только настоящий, из записи
   // обводка: соперник впереди по ходу
   if (typeof players === 'undefined') return;
   const fx = Math.sin(yaw), fz = Math.cos(yaw);
