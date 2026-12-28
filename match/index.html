@@ -9254,7 +9254,7 @@ function m3dStart() {
 }
 M3D.onReady = () => m3dBtn();
 M3D.onFail = why => {                            // 3D не получилось — остаёмся в 2D и не пробуем сами в следующий раз
-  M3D.dead = true; M3D.on = false; M3D.want = false; document.body.classList.remove('m3d', 'm3cmp'); m3dSave(false); m3dBtn();
+  M3D.dead = true; M3D.on = false; M3D.want = false; document.body.classList.remove('m3d', 'm3cmp'); if (!/fetch|HTTP|не загрузил|import/i.test(why || '')) m3dSave(false); m3dBtn();      // сорвалась связь — в следующем матче пробуем снова
   const e = $('m3msg'); if (e) e.classList.remove('on');
   label('3D недоступно — показываем 2D');
 };
