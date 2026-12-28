@@ -726,7 +726,19 @@ function startAct0(f, pz, pd, gk, sp, now, prevPz, p) {
     if (tch) an.kick = {dir: Math.atan2(Math.cos(tch.dir), Math.sin(tch.dir)), until: now + tch.dt * 1000 + 220, lim: kickLim(sp)};
     else if (spec.style && pz !== 'plant' && performance.now() - (ball.t0 || 0) < 150 && Math.hypot(ball.tx - ball.fx, ball.ty - ball.fy) > 20) an.kick = {dir: Math.atan2(ball.tx - ball.fx, ball.ty - ball.fy), until: now + 450, lim: kickLim(sp)};
   }
-  if (spec.side && pd) {                              // прыжок вратаря: в сторону удара (dir — по x поля), запись — зеркалом при надобности
+  /* живая симуляция (28.12): прыжок вратаря начинается за столько, чтобы он вытянулся, когда мяч рядом. Раньше запись шла с начала, и вытягивался
+     он через полсекунды после мяча. Когда мяч придёт, говорит запись матча: касание (SIM.reach) или сам прыжок (p.diveIn). */
+  const live = pz === 'dive' && p && window.SIM && SIM.on && p.diveIn > 0;
+  if (live && spec.side) {
+    const real = ['goalkeeper_diving_save', 'goalkeeper_diving_save_2'].filter(n => MV.clips[n]);
+    if (real.length) { A.name = seedPick(f, real, Math.floor((pd ? pd.t0 : now) / 997)); }
+    const c2 = MV.clips[A.name], rc = SIM.reach(p.t + ':' + p.s), want = (pd && pd.dir) || 1, tS = c2.hit || c2.dur * .31, dt0 = clamp(rc && rc.dt > .05 && rc.dt < .8 ? rc.dt : p.diveIn, .1, .8);
+    A.rm = .1;                                              // вбок его уже ведёт запись матча; путь таза записи уносил тело вперёд, мимо мяча
+    A.mirror = Math.sign(want * Math.cos(f.yaw)) !== Math.sign(c2.dh[0] || 1);
+    A.rate = clamp(tS / dt0, .8, 1.3); A.t = Math.max(0, tS - dt0 * A.rate);
+    A.afterT = tS + .1; A.after = clamp((c2.dur - A.afterT) / 1.2, 1, 1.8); A.lie = !!spec.lie; A.moveOut = true; A.minT = tS + .3;
+    if (spec.rmOut) A.rmOutT = c2.dur * spec.rmOut;
+  } else if (spec.side && pd) {                              // прыжок вратаря: в сторону удара (dir — по x поля), запись — зеркалом при надобности
     const want = pd.dir || 1, lxs = want * Math.cos(f.yaw), cdx = c.dh[0];
     A.mirror = Math.sign(lxs) !== Math.sign(cdx || 1);
     A.rate = clamp(c.dur / Math.max(.6, ms / 1000) * .75, .8, 1.6);
