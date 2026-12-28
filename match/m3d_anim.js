@@ -69,8 +69,8 @@ function faceFix(d, c, mean) {             // mean — убрать только
 export async function loadMoves(C, jsonUrl, binUrl) {
   T = C.THREE;
   const [d, buf] = C.fetchBuf ? await Promise.all([C.fetchBuf(jsonUrl, true), C.fetchBuf(binUrl, false)])   // шаг 6к: файлы запрошены заранее
-    : await Promise.all([window.fetch(jsonUrl).then(r => { if (!r.ok) throw new Error('движения: HTTP ' + r.status); return r.json(); }),
-    window.fetch(binUrl).then(r => { if (!r.ok) throw new Error('движения: HTTP ' + r.status); return r.arrayBuffer(); })]);
+    : await Promise.all([(window.M3D && M3D.net || window.fetch)(jsonUrl).then(r => { if (!r.ok) throw new Error('движения: HTTP ' + r.status); return r.json(); }),
+    (window.M3D && M3D.net || window.fetch)(binUrl).then(r => { if (!r.ok) throw new Error('движения: HTTP ' + r.status); return r.arrayBuffer(); })]);
   C.STAT.movesBytes = buf.byteLength;
   const q16 = new Int16Array(buf, 0, d.q_bytes / 2), hf = new Float32Array(buf, d.q_bytes);
   d.nb = d.bones.length; d.idx = {};
@@ -202,6 +202,17 @@ const ACT = {
   push: {clips: ['foul_push'], rm: .3}, punch: {clips: ['foul_push'], rm: .3}, grab: {clips: ['foul_push'], rm: .3},
   rise: {clips: ['standing_up']}, card: {clips: ['ref_point'], upper: 'moving'}, cardy: {clips: ['rohr_card_yellow'], persist: true}, cardr: {clips: ['rohr_card_red'], persist: true}, adv: {clips: ['ref_point'], upper: 'moving'},
   watch: {clips: ['idle_look'], loop: true},
+  /* живая симуляция, этап 7 (28.12): вид удара говорит запись матча, касание известно заранее. Короткий пас — щёчкой, а на ходу ноги бегут дальше и
+     бьющая нога проходит через мяч (touchIK в m3d.js): раньше пас на пять метров на бегу был ударом со всей силы. Длинный, навес, вынос — с полным
+     замахом. Приём начинается до мяча, а не после. Ловля — по высоте мяча: с газона, у пояса, над головой, в прыжке; hitAt — миг касания в записи. */
+  side: {clips: ['rohr_kick_side', 'kick_soccerball_2'], hit: true, rm: .2, style: true, upper: 'moving', out: .75},
+  drive: {clips: ['soccer_pass', 'kick_soccerball'], run: 'strike_foward_jog', hit: true, rm: .5, style: true, out: .8},
+  punt: {clips: ['goalkeeper_drop_kick'], hit: true, hitAt: 2.17, rm: .1, style: true, out: .8},
+  trap: {clips: ['receive_soccerball'], hit: true, hitAt: 1.13, foot: true, upper: 'moving', out: .4},
+  scoop: {clips: ['goalkeeper_scoop'], hit: true, hitAt: .72, rm: .08, persist: true, out: .7},
+  catch1: {clips: ['goalkeeper_catch'], hit: true, hitAt: .45, rm: .2, persist: true, out: .8},
+  catch2: {clips: ['goalkeeper_catch_2'], hit: true, hitAt: .35, rm: .2, persist: true},
+  catch3: {clips: ['goalkeeper_catch_3'], hit: true, hitAt: 1.45, rm: .08, persist: true, out: .75},
   kslide: {clips: ['pray_knees'], hold: true, from: .5, rate: .15},   // 02.12: «прикол» — тренер едет на коленях (m3d.js): стоит на коленях прямо, запись почти не идёт (к концу записи он кланяется до земли)
   cthrow: {clips: ['goalkeeper_overhand_throw'], persist: true},   // 21.11: «прикол» — тренер швыряет бутылку (m3d.js)
   feint: {clips: ['rohr_feint_stepover', 'rohr_feint_dragback', 'rohr_feint_pullback', 'rohr_feint_stop', 'rohr_feint_cut', 'rohr_feint_side'], alt: ['feint_dodge_right', 'feint_dodging_a'], rm: .6, side: true, rate: 1.15, persist: true}, spin: {clips: ['soccer_spin'], rm: .15},
@@ -210,7 +221,7 @@ const ACT = {
   bsad: {clips: ['bench_disbelief'], hold: true, keep: true}, butt: {clips: ['sad_frustration']}, hold: {clips: ['sad_idle'], loop: true},
 };
 export const ACT_TABLE = ACT;
-const KICK_FOOT = {kick_soccerball: 'L'};      // этап 5: какой ногой бьёт запись (без метки foot — правой; проверено позой в момент касания)
+const KICK_FOOT = {kick_soccerball: 'L', receive_soccerball: 'L'};      // этап 5: какой ногой бьёт запись (без метки foot — правой; проверено позой в момент касания)
 
 export function newAnim() { return {loco: [], act: null, prev: null, lastPz: null, down: null, ph: 0, yawAdd: 0}; }
 export const yawOf = a => Math.atan2(Math.cos(a), Math.sin(a));
@@ -637,6 +648,7 @@ export function animate(C, f, p, F3, now, dt) {
 }
 const hipH = (f, top) => top && _hp0 ? _hp0.y / f.rig.hipsRest.y : 1;
 const sm = x => { x = clamp(x, 0, 1); return x * x * (3 - 2 * x); };
+const KICKS_ON = new URLSearchParams(location.search).get('kicks7') !== '0', CHEST_HIT = .4;      // этап 7: ?kicks7=0 — выбор удара и ловли как раньше
 const KICK_IN = .1;                         // удар без упора: сколько секунд записи до касания нога проходит за 0,06 с
 function startAct(f, pz, pd, gk, sp, now, prevPz, p) {
   const an = f.an, old = an.act, ow = old ? old.w : 0, on = old && old.name, ot = old ? old.t : 0;
@@ -644,6 +656,7 @@ function startAct(f, pz, pd, gk, sp, now, prevPz, p) {
   const a = an.act;
   if (a && a !== old && ow > .3 && (a.name !== on || Math.abs(a.t - ot) > .05)) snapPose(f, (a.pz === 'kick' || a.pz === 'pass') && !(an.lowK < .72) ? SNAP_KICK : a.pz === 'getup' || a.pz === 'rise' ? SNAP_UP : SNAP_MS);
 }
+const saltOf = (pd, p, now) => window.SIM && SIM.on && p && p.salt !== undefined ? p.salt : Math.floor((pd ? pd.t0 : now) / 997);      // живая симуляция: вид записи — от мига матча, у обоих менеджеров одинаков
 function startAct0(f, pz, pd, gk, sp, now, prevPz, p) {
   const an = f.an;
   if (pz === 'down' || pz === 'roll' || pz === 'hurt') {
@@ -658,9 +671,12 @@ function startAct0(f, pz, pd, gk, sp, now, prevPz, p) {
   if (!spec) return;
   /* живая симуляция (27.12): касание известно заранее (webapp/match/track.js) — замах идёт к нему со своей скоростью, удар приходится на миг,
      когда нога у мяча, и бьют с той ноги, у которой он окажется */
-  const TC = pz === 'kick' && p && window.SIM && SIM.on && SIM.touch ? SIM.touch(p.t + ':' + p.s, true) : null, tch = TC && TC.dt > .03 ? TC : null;
-  if (pz === 'kick' && pd && (tch ? tch.kind !== 'shot' : pd.until - pd.t0 <= 380) && !gk) spec = ACT.pass;
-  let name = gk && spec.gk ? seedPick(f, spec.gk) : seedPick(f, spec.clips, spec.style ? 0 : Math.floor((pd ? pd.t0 : now) / 997));
+  const LIVE = p && window.SIM && SIM.on && SIM.touch, TC = LIVE && (pz === 'kick' || pz === 'trap') ? SIM.touch(p.t + ':' + p.s, pz === 'kick' ? true : 'any') : null, tch = TC && TC.dt > .03 ? TC : null;
+  const RC = LIVE && (pz === 'reach' || pz === 'chestr') ? SIM.reach(p.t + ':' + p.s) : null, rch = RC && RC.dt > .03 ? RC : null;
+  if (tch && pz === 'kick' && KICKS_ON) { if (tch.kind === 'pass') spec = ACT.side; else if (gk && tch.h * .0714 > .4) spec = ACT.punt; else if (tch.kind !== 'shot') spec = ACT.drive; }
+  else if (rch && pz === 'reach' && KICKS_ON) { const h = .11 + rch.h * .0714; spec = h < .5 ? ACT.scoop : h < 1.2 ? ACT.catch1 : h < 1.65 ? ACT.catch2 : ACT.catch3; }
+  else if (pz === 'kick' && pd && (tch ? tch.kind !== 'shot' : pd.until - pd.t0 <= 380) && !gk) spec = ACT.pass;
+  let name = gk && spec.gk ? seedPick(f, spec.gk) : seedPick(f, spec.clips, spec.style ? 0 : saltOf(pd, p, now));
   if (!MV.clips[name] && spec.alt) name = seedPick(f, spec.alt, Math.floor(now / 997));
   if (window.__m3feint && pz === 'feint' && MV.clips[window.__m3feint]) name = window.__m3feint;   // отладка раскадровок
   if (window.__m3act && MV.clips[window.__m3act[pz]]) name = window.__m3act[pz];                  // отладка раскадровок: {поза: запись}
@@ -690,7 +706,9 @@ function startAct0(f, pz, pd, gk, sp, now, prevPz, p) {
   } else if (spec.hit) {                             // удар: касание — в момент удара логики
     const hit = spec.hitAt !== undefined ? spec.hitAt : c.hit || c.dur * .45;
     const lead = spec.at !== undefined && pd ? clamp((pd.t0 + spec.at * (pd.until - pd.t0) - now) / 1000, .06, 1) : 0;   // сколько до касания по логике
-    if (tch) { A.rate = clamp(hit / tch.dt, .75, 1.25); A.t = Math.max(0, hit - tch.dt * A.rate); A.afterT = hit; A.after = 1; A.tc = tch; A.tcHit = hit; A.tcRate = A.rate; }
+    const RL = pz === 'reach' ? rch : null;
+    if (RL) { A.rate = clamp(hit / RL.dt, .8, 1.2); A.t = Math.max(0, hit - RL.dt * A.rate); A.afterT = hit; A.after = 1; }      // руки приходят к мячу в тот миг, когда он прилетает
+    else if (tch) { A.rate = clamp(hit / tch.dt, .75, 1.25); A.t = Math.max(0, hit - tch.dt * A.rate); A.afterT = hit; A.after = 1; A.tc = tch; A.tcHit = hit; A.tcRate = A.rate; }
     else if (prevPlant && prevPlant.name === name) {       // удар после упора — с того же места записи; до касания не дольше 0,06 с (как без упора)
       A.t = Math.max(prevPlant.t, hit - KICK_IN); A.w = prevPlant.w; A.mirror = prevPlant.mirror;
       if (A.t < hit - .065) { A.boost = (hit - A.t) / .06; A.boostTo = hit; } }
@@ -704,26 +722,28 @@ function startAct0(f, pz, pd, gk, sp, now, prevPz, p) {
     else A.t = Math.max(0, hit - (spec.lead || .06));
     if (spec.rate) A.rate = spec.rate;
     A.moveOut = !spec.persist; A.minT = hit + .1;
+    if (spec.out) A.tEnd = Math.min(c.dur, hit + spec.out);
     if (spec.lie) { A.lie = true; A.moveOut = true; }
     if (spec.after) { A.afterT = hit; A.after = spec.after; }
   } else if (spec.fit) A.rate = clamp(c.dur / (ms / 1000), .6, 2);
   if (spec.rate) A.rate = spec.rate;
   if (spec.from) A.t = c.dur * spec.from;                       // шаг 6д: сразу в позе (врач на колене, фотограф)
   if (spec.moveOut) { A.moveOut = true; A.minT = Math.max(A.minT, .35); }
+  if (pz === 'chestr' && rch) A.t = Math.max(0, CHEST_HIT - rch.dt * A.rate);      // грудь подставлена к мигу, когда мяч долетел
   if (pz === 'feint' && p && p.fdir !== undefined) {           // финт: в сторону ухода (логика — feint.dir; обводка — от соперника)
     const lxs = p.fdir * Math.cos(f.yaw + f.an.yawAdd), cdx = c.dh[0] || 1; A.mirror = Math.sign(lxs) !== Math.sign(cdx); A.hold = false;
     const mk = c.marks || {}; if (mk.in !== undefined) A.t = mk.in; if (mk.out !== undefined) A.tEnd = Math.min(c.dur, mk.out);   // этап 17: само движение финта (без разбега и выхода записи)
     A.moveOut = true; A.minT = A.t + .3; A.ts = A.t; return void (an.act = A);
   }
   if (spec.plant) { A.tMax = Math.max(0, (c.hit || c.dur * .45) - .06); A.wall = performance.now(); }   // упор: замах и стоит — удар доигрывает поза удара или вылет мяча
-  if ((spec.style || spec.foot) && !gk && p && typeof ball !== 'undefined') {
+  if ((spec.style || spec.foot) && (!gk || tch) && p && typeof ball !== 'undefined') {
     /* этап 5: бьёт той ногой, с чьей стороны мяч (запись — зеркалом; замер: стопа в момент удара в среднем 0,45–0,6 м от мяча),
        и корпус — к цели удара, если мяч уже летит (поза удара и вылет мяча логика ставит в одном кадре) */
     if (!prevPlant) { let th = f.root.rotation.y;
-      if (tch) { const m = Math.min(kickLim(sp), YAW_KICK * .7 * tch.dt); th += clamp(wrapA(Math.atan2(Math.cos(tch.dir), Math.sin(tch.dir)) - th), -m, m); }   // к касанию корпус успеет довернуться к цели — нога по тому, где мяч окажется тогда
+      if (tch && pz !== 'trap') { const m = Math.min(kickLim(sp), YAW_KICK * .7 * tch.dt); th += clamp(wrapA(Math.atan2(Math.cos(tch.dir), Math.sin(tch.dir)) - th), -m, m); }   // к касанию корпус успеет довернуться к цели — нога по тому, где мяч окажется тогда
       const dX = (tch || ball).x - p.x - (tch ? p.ux * tch.dt : 0), dY = (tch || ball).y - p.y - (tch ? p.uy * tch.dt : 0), bx = dX * Math.cos(th) - dY * Math.sin(th);
       const foot = (c.marks && c.marks.foot) || KICK_FOOT[name] || 'R', want = bx > 1.3 ? 'L' : bx < -1.3 ? 'R' : foot; A.mirror = want !== foot; if (tch) tch.foot = want; }
-    if (tch) an.kick = {dir: Math.atan2(Math.cos(tch.dir), Math.sin(tch.dir)), until: now + tch.dt * 1000 + 220, lim: kickLim(sp)};
+    if (tch && pz === 'trap') { /* принимает лицом к мячу — корпус уже довернул сервер */ } else if (tch) an.kick = {dir: Math.atan2(Math.cos(tch.dir), Math.sin(tch.dir)), until: now + tch.dt * 1000 + 220, lim: kickLim(sp)};
     else if (spec.style && pz !== 'plant' && performance.now() - (ball.t0 || 0) < 150 && Math.hypot(ball.tx - ball.fx, ball.ty - ball.fy) > 20) an.kick = {dir: Math.atan2(ball.tx - ball.fx, ball.ty - ball.fy), until: now + 450, lim: kickLim(sp)};
   }
   /* живая симуляция (28.12): прыжок вратаря начинается за столько, чтобы он вытянулся, когда мяч рядом. Раньше запись шла с начала, и вытягивался
@@ -731,7 +751,7 @@ function startAct0(f, pz, pd, gk, sp, now, prevPz, p) {
   const live = pz === 'dive' && p && window.SIM && SIM.on && p.diveIn > 0;
   if (live && spec.side) {
     const real = ['goalkeeper_diving_save', 'goalkeeper_diving_save_2'].filter(n => MV.clips[n]);
-    if (real.length) { A.name = seedPick(f, real, Math.floor((pd ? pd.t0 : now) / 997)); }
+    if (real.length) { A.name = seedPick(f, real, saltOf(pd, p, now)); }
     const c2 = MV.clips[A.name], rc = SIM.reach(p.t + ':' + p.s), want = (pd && pd.dir) || 1, tS = c2.hit || c2.dur * .31, dt0 = clamp(rc && rc.dt > .05 && rc.dt < .8 ? rc.dt : p.diveIn, .1, .8);
     A.rm = .1;                                              // вбок его уже ведёт запись матча; путь таза записи уносил тело вперёд, мимо мяча
     A.mirror = Math.sign(want * Math.cos(f.yaw)) !== Math.sign(c2.dh[0] || 1);
@@ -746,7 +766,7 @@ function startAct0(f, pz, pd, gk, sp, now, prevPz, p) {
       if (spec.rmOut && name !== 'gk_dive_run') A.rmOutT = c.dur * spec.rmOut; }
     else A.hold = true;
   }
-  if (spec.flip) A.mirror = ((f.seed >>> 2) + Math.floor((pd ? pd.t0 : now) / 997)) % 2 === 1;
+  if (spec.flip) A.mirror = ((f.seed >>> 2) + saltOf(pd, p, now)) % 2 === 1;
   A.ts = A.t; an.act = A;
 }
 
@@ -774,7 +794,7 @@ const F_EV = {f: null};
 function visualEvents(f, p, an, isHolder, sp, lx, lz, now, K, gk) {
   const busy = an.act && !an.act.fadeOut && an.act.w > .2;
   const hk = isHolder ? 1 : 0, was = an.hold || 0; an.hold = hk;
-  if (isHolder && !was && !gk && !busy && (an.lastRecv || 0) + 1500 < now && typeof ball !== 'undefined') {
+  if (!(window.SIM && SIM.on) && isHolder && !was && !gk && !busy && (an.lastRecv || 0) + 1500 < now && typeof ball !== 'undefined') {
     an.lastRecv = now; startAct(f, (ball.h || 0) > 9 ? 'chestr' : 'receive', null, gk, sp, now, null, p); return;
   }
   if (!isHolder) { an.turnRef = null; return; }
