@@ -495,7 +495,7 @@ async function start(C, ST, A, EXM) {
   const SHOT_KINDS = new Set(['plain', 'power', 'place', 'curl', 'trick']);   // ball.kind удара по воротам (shoot() и удары «с лёта»)
   /* Живая симуляция, этап 7 (28.12): где мяч будет через секунду, известно из записи (SIM.ahead) — камера едет туда заранее, а не догоняет удар.
      Общий план и точки камеры прежние. Уход на крупный план и обратно — с плавным началом (CAM7.ramp, с). ?cam7=0 — как раньше. */
-  const CAM7 = {on: Q.get('cam7') !== '0', ramp: .7, look: .9};
+  const CAM7 = {on: Q.get('cam7') !== '0', ramp: .7, look: .9, top: 55};   // top — быстрее стольких м/с камера не летит (после гола бывало 79)
   const LIVE7 = () => CAM7.on && window.SIM && SIM.on && SIM.ahead && SIM.at !== undefined;
   function goalAim(nowC, shotFly) {                                // к каким воротам идёт атака с ударом: +1 ближние, −1 дальние, 0 — не идёт
     const sd = t => Math.sign(Z3(goalOf(t).y)) || 0;
@@ -743,7 +743,8 @@ async function start(C, ST, A, EXM) {
     Z6M.wt = wideCam && !droneCam && CAM3 === 'wide3' ? Math.min(9, (Z6M.wt || 0) + dt) : 0;   // облёт дрона в перерыве и горизонтальный вид — как раньше
     if (camS.wc !== wideCam) { camS.wc = wideCam; camS.rp = 0; }
     camS.rp = Math.min(1, (camS.rp || 0) + dt / CAM7.ramp);
-    const k = SHOT || window.__m3focus || window.__m3look ? 1 : (LIVE7() ? .08 + .92 * sm01(camS.rp) : 1) - (LIVE7() ? .08 + .92 * sm01(camS.rp) : 1) * Math.exp(-dt * (wideCam ? (zQuick && Z6M.wt >= CAMZ.settle ? zQuick : CAMZ.k) : 4));
+    let k = SHOT || window.__m3focus || window.__m3look ? 1 : (LIVE7() ? .08 + .92 * sm01(camS.rp) : 1) - (LIVE7() ? .08 + .92 * sm01(camS.rp) : 1) * Math.exp(-dt * (wideCam ? (zQuick && Z6M.wt >= CAMZ.settle ? zQuick : CAMZ.k) : 4));
+    if (LIVE7() && k < 1) k = Math.min(k, CAM7.top * dt / Math.max(.01, camS.p.distanceTo(pos), camS.l.distanceTo(look)));
     camS.p.lerp(pos, k); camS.l.lerp(look, k);
     camera.position.copy(camS.p); camera.lookAt(camS.l);
   }
