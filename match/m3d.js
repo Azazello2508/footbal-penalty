@@ -988,9 +988,9 @@ async function start(C, ST, A, EXM) {
   /* нога i (0 — левая) ставит носок в точку «носок записи + сдвиг k.dx/dy/dz», стопа довёрнута на k.yo вокруг вертикали; drop — на сколько
      опущен таз. probe — только посчитать, на сколько опустить таз, чтобы нога достала. После решения: _io, _ish, колено — _iv[10], голеностоп — _iv[11] */
   function legIK(f, i, k, drop, probe) {
-    const B = f.bones, S = i ? 'Right' : 'Left', up = B[S + 'UpLeg'], lo = B[S + 'Leg'], ft = B[S + 'Foot'];
+    const B = f.bones, S = i & 1 ? 'Right' : 'Left', arm = i > 1, up = B[S + (arm ? 'Arm' : 'UpLeg')], lo = B[S + (arm ? 'ForeArm' : 'Leg')], ft = B[S + (arm ? 'Hand' : 'Foot')];   // i: 0, 1 — ноги, 2, 3 — руки
     const H = _iv[0].setFromMatrixPosition(up.matrixWorld), K = _iv[1].setFromMatrixPosition(lo.matrixWorld), A = _iv[2].setFromMatrixPosition(ft.matrixWorld);
-    const t = _iv[3].setFromMatrixPosition(B[S + 'ToeBase'].matrixWorld).sub(A);                                   // стопа: от голеностопа к носку
+    const t = _iv[3].setFromMatrixPosition(B[S + (arm ? 'Hand' : 'ToeBase')].matrixWorld).sub(A);                                   // стопа: от голеностопа к носку
     const a = H.distanceTo(K), b = K.distanceTo(A), ha = _iv[4].subVectors(A, H), c0 = ha.length(); _ish = 0; _io.set(0, 0, 0);
     if (a < 1e-3 || b < 1e-3 || c0 < 1e-3) return 0;
     const cs = Math.cos(k.yo), sn = Math.sin(k.yo), tx = t.x * cs + t.z * sn, tz = -t.x * sn + t.z * cs;            // стопа, довёрнутая на k.yo
@@ -1100,6 +1100,57 @@ async function start(C, ST, A, EXM) {
     if (d < .004) return;
     _tk.dx = dx * m; _tk.dy = dy * m; _tk.dz = dz * m;
     if (legIK(f, k.i, _tk, 0, false)) f.bodyAt = -1;
+  }
+  /* Голова и руки приходят к мячу (этап 4, 28.12; только живая симуляция). Замер до правки: в миг удара головой от головы до мяча 76–94 см,
+     у вратаря от руки до мяча 60–100 см. Теперь к касанию (SIM.reach в track.js) тело подпрыгивает или подаётся к мячу — не дальше
+     BR.max вбок и BR.up вверх, руки дотягиваются (legIK с руками), после — плавно назад. Пойманный мяч руки держат, пока он в руках.
+     ?bodyreach=0 — выключить. */
+  const BR = {on: Q.get('bodyreach') !== '0', pre: .3, post: .3, max: .55, up: .62, dn: .45, tau: .03, head: .23, hand: .15};
+  const _rh = new THREE.Vector3(), _re = new THREE.Vector3();
+  function bodyReach(f, p, dt) {
+    if (!BR.on || !window.SIM || !SIM.on || !SIM.reach || f.t > 1 || !f.bones.Head || !f.bones.LeftHand || !f.bones.RightHand) return;
+    const id = p.t + ':' + p.s, c = SIM.reach(id), held = SIM.inHands(id), k = f.brk || (f.brk = {w: 0, x: 0, y: 0, z: 0, sx: 0, sy: 0, sz: 0, head: false, both: true, dx: 0, dz: 0});
+    let w = 0;
+    if (c && c.dt < BR.pre && c.dt > -BR.post) w = c.dt > 0 ? sm01(1 - c.dt / BR.pre) : sm01(1 + c.dt / BR.post);
+    if (held && !(c && c.dt > 0)) w = 1;
+    if (w <= 0 && k.w < .01) { k.w = 0; k.sx = k.sy = k.sz = 0; return; }
+    if (w > 0) {
+      if (held && !(c && c.dt > 0)) { k.x = X3(ball.x); k.y = .11 + Math.max(0, ball.h) * HK; k.z = Z3(ball.y); k.head = false; k.both = true; }
+      else { k.x = X3(c.x); k.y = .11 + c.h * HK; k.z = Z3(c.y); k.head = c.head; k.both = c.both; k.dx = Math.cos(c.dir); k.dz = Math.sin(c.dir); }
+    }
+    k.w += (w - k.w) * (1 - Math.exp(-dt / BR.tau));
+    f.root.updateMatrixWorld(true);
+    let ex, ey, ez;
+    if (k.head) {                                            // лоб — с той стороны мяча, откуда его бьют
+      _rh.setFromMatrixPosition(f.bones.Head.matrixWorld);
+      ex = k.x - k.dx * BR.head * .8 - _rh.x; ey = k.y - BR.head * .5 - _rh.y; ez = k.z - k.dz * BR.head * .8 - _rh.z;
+    } else {                                                 // чего руке не хватает от плеча до мяча — добирает тело
+      ex = ey = ez = 0; let best = 9;
+      for (const S of ['Left', 'Right']) {
+        _rh.setFromMatrixPosition(f.bones[S + 'Arm'].matrixWorld); _re.setFromMatrixPosition(f.bones[S + 'ForeArm'].matrixWorld); const a = _rh.distanceTo(_re);
+        const b = _re.distanceTo(_rh.setFromMatrixPosition(f.bones[S + 'Hand'].matrixWorld)); _rh.setFromMatrixPosition(f.bones[S + 'Arm'].matrixWorld);
+        const x = k.x - _rh.x, y = k.y - _rh.y, z = k.z - _rh.z, d = Math.hypot(x, y, z), m = d - (a + b) * .96 - BR.hand;
+        if (d < best) { best = d; const q = m > 0 ? m / d : 0; ex = x * q; ey = y * q; ez = z * q; k.i = S === 'Left' ? 2 : 3; }
+      }
+    }
+    const h = Math.hypot(ex, ez), q = h > BR.max ? BR.max / h : 1;
+    ex *= q; ez *= q; ey = clamp(ey, k.head ? 0 : -BR.dn, BR.up);
+    const g = 1 - Math.exp(-dt / .035); k.sx += (ex - k.sx) * g; k.sy += (ey - k.sy) * g; k.sz += (ez - k.sz) * g;
+    f.root.position.x += k.sx * k.w; f.root.position.y += k.sy * k.w; f.root.position.z += k.sz * k.w; f.root.updateMatrixWorld(true); f.bodyAt = -1;
+    if (k.head) return;
+    if (k.sy < -.01) for (const i of [0, 1]) {               // присел к низкому мячу: ноги сгибаются, стопы остаются на газоне
+      const y = f.bones[i ? 'RightToeBase' : 'LeftToeBase'].matrixWorld.elements[13];
+      if (y < .03) { _tk.dx = _tk.dz = 0; _tk.dy = .03 - y; legIK(f, i, _tk, 0, false); }
+    }
+    const sx = Math.cos(f.root.rotation.y), sz = -Math.sin(f.root.rotation.y);                  // вправо-влево от корпуса: ладони — по бокам мяча
+    for (const i of k.both ? [2, 3] : [k.i]) {
+      const e = f.bones[(i & 1 ? 'Right' : 'Left') + 'Hand'].matrixWorld.elements;
+      let tx = k.x, tz = k.z; const ty = k.y;
+      if (k.both) { const sd = i & 1 ? -1 : 1; tx += sx * sd * .11; tz += sz * sd * .11; }
+      let dx = tx - e[12], dy = ty - e[13], dz = tz - e[14]; const d = Math.hypot(dx, dy, dz), m = Math.max(0, d - (k.both ? .06 : BR.hand)) / (d || 1) * k.w;
+      if (d * m < .004) continue;
+      _tk.dx = dx * m; _tk.dy = dy * m; _tk.dz = dz * m; legIK(f, i, _tk, 0, false);
+    }
   }
   function footLock(f, dt, now) {
     if (f.t > 1 || f.bench || f.staff || !f.bones.LeftToeBase || (!FL_ON && !STATQ)) return;
@@ -1325,7 +1376,7 @@ async function start(C, ST, A, EXM) {
         if (f.ry === undefined || f.ysJ || !YAW6P) f.ry = tg; else f.ry += clamp(Math.atan2(Math.sin(tg - f.ry), Math.cos(tg - f.ry)), -YAW_TOP * dt, YAW_TOP * dt);
         f.root.rotation.y = f.ry; }
       f.root.visible = true;
-      if (!f.off || Q.get('q6k') === '0') { footLock(f, dt, now); touchIK(f, p, dt); }     // шаг 6к: вне кадра — не нужно; шаг 6г: стопы не тонут в газоне и не едут по нему
+      if (!f.off || Q.get('q6k') === '0') { footLock(f, dt, now); touchIK(f, p, dt); bodyReach(f, p, dt); }     // шаг 6к: вне кадра — не нужно; шаг 6г: стопы не тонут в газоне и не едут по нему
       if (LYON && !f.off && lying(f)) { f.root.updateMatrixWorld(true); const h = wp(f, 'Head'), l = wp(f, 'LeftToeBase'), r = wp(f, 'RightToeBase');   // шаг 6к: тело лежащего — для разведения
         f.ly = h && l && r ? [(l.x + r.x) / 2 - f.x, (l.z + r.z) / 2 - f.z, h.x - f.x, h.z - f.z] : null; } else f.ly = null;
       if (f.tuck && TOUCH_ON) for (const s of ['l', 'r']) {   // шаг 6д: рука, задевшая соседа, плавно прижимается к телу (поза покоя модели) и отпускается
