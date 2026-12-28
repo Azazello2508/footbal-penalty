@@ -31,9 +31,11 @@ const PF = {};
 function fetchBuf(u, json) {
   const k = (json ? 'j:' : 'b:') + u;
   if (PF[k]) { const p = PF[k]; delete PF[k]; return p; }
-  return window.fetch(u).then(r => { if (!r.ok) throw new Error(u + ' HTTP ' + r.status); return json ? r.json() : r.arrayBuffer(); });
+  return netGet(u).then(r => { if (!r.ok) throw new Error(u + ' HTTP ' + r.status); return json ? r.json() : r.arrayBuffer(); });
 }
 function prefetchBuf(u, json) { const p = fetchBuf(u, json); p.catch(() => {}); PF[(json ? 'j:' : 'b:') + u] = p; }
+/* 28.12: один сорвавшийся файл (связь в телефоне моргнула) — и матч навсегда уходил в 2D. Теперь файл просят ещё дважды: через 0,6 и 1,8 с. */
+const netGet = M3D.net = (u, n) => window.fetch(u).catch(e => { if (n > 1) throw e; return new Promise(r => setTimeout(r, n ? 1800 : 600)).then(() => netGet(u, (n || 0) + 1)); });
 function prefetch() {
   prefetchBuf('moves_m3.json', true); prefetchBuf('moves_m3.bin', false);
   if (Q.get('mz') !== '0') import('../3d/decoders/meshopt_decoder.module.js').catch(() => {});
@@ -86,7 +88,7 @@ async function boot() {
   const PAR = Q.get('par6k') !== '0';
   const pThree = Promise.all([import('three'), import('three/addons/loaders/GLTFLoader.js'),
     import('three/addons/utils/SkeletonUtils.js'), import('../3d/kit3d.js')]);
-  const pKD = window.fetch(new URL('../3d/kit3d_game.js', import.meta.url)).then(r => r.text());
+  const pKD = netGet(new URL('../3d/kit3d_game.js', import.meta.url)).then(r => r.text());
   const pMods = PAR ? Promise.all([import('./m3d_stadium.js'), import('./m3d_extras.js'), import('./m3d_anim.js')]) : null;
   if (pMods) pMods.catch(() => {});
   if (PAR) prefetch();
@@ -491,8 +493,16 @@ async function start(C, ST, A, EXM) {
   const _gE = {el: 0, dist: 0, lz: 0, fov: 0};
   const AIM_ACTS = new Set(['goal', 'save', 'miss', 'clear', 'corner', 'fk', 'pen']);   // эпизоды от бота, где команда a.t идёт на ворота (clear — её атаку выносят)
   const SHOT_KINDS = new Set(['plain', 'power', 'place', 'curl', 'trick']);   // ball.kind удара по воротам (shoot() и удары «с лёта»)
+  /* Живая симуляция, этап 7 (28.12): где мяч будет через секунду, известно из записи (SIM.ahead) — камера едет туда заранее, а не догоняет удар.
+     Общий план и точки камеры прежние. Уход на крупный план и обратно — с плавным началом (CAM7.ramp, с). ?cam7=0 — как раньше. */
+  const CAM7 = {on: Q.get('cam7') !== '0', ramp: .7, look: .9};
+  const LIVE7 = () => CAM7.on && window.SIM && SIM.on && SIM.ahead && SIM.at !== undefined;
   function goalAim(nowC, shotFly) {                                // к каким воротам идёт атака с ударом: +1 ближние, −1 дальние, 0 — не идёт
     const sd = t => Math.sign(Z3(goalOf(t).y)) || 0;
+    if (LIVE7()) {                                                 // живая симуляция: об ударе и стандарте говорит сама запись
+      const s = SIM.nextShot(1.3), z = Z3(ball.y); if (s !== null) return sd(s);
+      if (SIM.state === 'corner' || SIM.state === 'penalty' || SIM.state === 'freekick' && Math.abs(z) > 5) return Math.sign(z);
+    }
     if (shotFly) return Math.sign(Z3(ball.ty)) || 0;
     let act = typeof step !== 'undefined' && step && step.act;
     if (!act && typeof queue !== 'undefined') { const nx = queue.find(q => q.act); act = nx && nx.act; }   // эпизод ещё в очереди — камера уже едет
@@ -626,14 +636,14 @@ async function start(C, ST, A, EXM) {
           let s, G;
           if (CAMZ.on) {                                           // 24.12: камера смотрит туда, где мяч будет (см. CAMZ)
             const nowC = performance.now(), fly = typeof holder !== 'undefined' && !holder && nowC < ball.t0 + ball.d, shotFly = fly && SHOT_KINDS.has(ball.kind);
-            const zb = fly ? clamp(Z3(ball.ty), -19 * FS, 19 * FS) : bz + lead * .4, sb = Math.sign(zb) || 1;
+            const far = LIVE7() ? SIM.ahead(CAM7.look) : null, zb = far ? clamp(Z3(far.y), -19 * FS, 19 * FS) : fly ? clamp(Z3(ball.ty), -19 * FS, 19 * FS) : bz + lead * .4, sb = Math.sign(zb) || 1;
             const on = zb > 0 && P6M.nearOn ? P6M.nearOn : 9.5, offT = zb > 0 && P6M.nearOff ? P6M.nearOff : 7;
             let aim = goalAim(nowC, shotFly);
             if (aim < 0 && zb > (Z6M.tg < 0 ? CAMZ.farOut : -CAMZ.farIn) * FS) aim = 0;   // наезд на дальние ворота закрыл бы ближнюю половину, а мяч ещё там (и после гола — у центра); уже подъехали — держим, пока мяч не вернулся за центр (иначе камера качается)
             const tgt = aim || (Math.abs(zb) > on * FS ? sb : Math.abs(zb) < offT * FS ? 0 : Z6M.tg === sb ? sb : 0);
             // что обязано быть в кадре у нижнего края: мяч или точка его прилёта; при ударе по ближним воротам — их линия
             const pk = typeof pendingKick !== 'undefined' && pendingKick;
-            const zNeed = aim > 0 && (shotFly || pk && pk.bg && typeof bg !== 'undefined' && bg.shot) ? 394 * K + .6 : zb + 1.5 * FS;
+            const zNeed = aim > 0 && (shotFly || pk && pk.bg && typeof bg !== 'undefined' && bg.shot) ? 394 * K + .6 : (far ? Math.max(zb, bz) : zb) + 1.5 * FS;
             const eA = Math.atan2(camS.p.y - camS.l.y, Math.hypot(camS.p.x - camS.l.x, camS.p.z - camS.l.z));
             const zVis = camS.init ? camS.p.z - camS.p.y / Math.tan(Math.min(1.5, eA + camera.fov * Math.PI / 360)) : 99;   // до какой линии виден газон у нижнего края
             const hot = zNeed > zVis - CAMZ.edge * FS, e = tgt - Z6M.u;
@@ -662,9 +672,11 @@ async function start(C, ST, A, EXM) {
                на каждый такой угловой). Камера сдвигается вбок ровно настолько, чтобы мяч — с упреждением по его ходу (CAMZ.lead, с) —
                был не ближе CAMZ.side метров к краю кадра, и не дальше CAMZ.sideMax; мяч вернулся в поле — сдвиг сам сходит на нет */
             const rem = ball.t0 + ball.d - performance.now(), fl = typeof holder !== 'undefined' && !holder && rem > 0, kq = fl ? Math.min(1, CAMZ.lead * 1000 / rem) : 0;
-            const qx = clamp(fl ? lerp(bx, X3(ball.tx), kq) : bx + clamp((cam.bvx || 0) * CAMZ.lead * K, -3, 3) * FS, -13.5 * FS, 13.5 * FS);
+            let qx = clamp(fl ? lerp(bx, X3(ball.tx), kq) : bx + clamp((cam.bvx || 0) * CAMZ.lead * K, -3, 3) * FS, -13.5 * FS, 13.5 * FS);
             const qz = clamp(fl ? lerp(bz, Z3(ball.ty), kq) : bz, -19 * FS, 19 * FS);
-            const hw = (dist - (qz - look.z) * Math.cos(el)) * Math.tan(Z6M.fov * Math.PI / 360) * camera.aspect;   // полуширина кадра на газоне там, где мяч
+            const near = LIVE7() ? SIM.ahead(CAMZ.lead) : null;       // живая симуляция: точка из записи, и высота мяча тоже — летящий у бровки мяч ближе к камере, то есть дальше от середины кадра
+            if (near) { const x1 = X3(near.x); qx = clamp(Math.abs(x1) > Math.abs(bx) || x1 * bx < 0 ? x1 : bx, -14.5 * FS, 14.5 * FS); }
+            const hw = (dist - (qz - look.z) * Math.cos(el) - (near ? Math.max(near.h, ball.h) * HK * Math.sin(el) : 0)) * Math.tan(Z6M.fov * Math.PI / 360) * camera.aspect;   // полуширина кадра на газоне там, где мяч
             const room = hw - (CAMZ.side + CAMZ.sideEnd * clamp((qz - 15 * FS) / (2 * FS), 0, 1)) * FS;   // у ближней лицевой запас больше: угол кадра занят кнопкой
             const over = Math.abs(qx - look.x) - room, need = over > 0 ? Math.sign(qx - look.x) * Math.min(over, CAMZ.sideMax * FS) : 0;
             /* Сдвиг набирается сразу (плавность даёт сглаживание камеры), а уходит медленно (CAMZ.sideHold, с): на фланге мяч то у бровки,
@@ -729,7 +741,9 @@ async function start(C, ST, A, EXM) {
     /* общий план — мягче, без дёрганья; вдогонку за ударом — быстрее. Но только когда камера уже стоит на общем плане (CAMZ.settle, с):
        возврат с крупного плана — пролёт через полстадиона, с быстрым сглаживанием он становился рывком (замер: до 3,4 м за кадр против 1,8) */
     Z6M.wt = wideCam && !droneCam && CAM3 === 'wide3' ? Math.min(9, (Z6M.wt || 0) + dt) : 0;   // облёт дрона в перерыве и горизонтальный вид — как раньше
-    const k = SHOT || window.__m3focus || window.__m3look ? 1 : 1 - Math.exp(-dt * (wideCam ? (zQuick && Z6M.wt >= CAMZ.settle ? zQuick : CAMZ.k) : 4));
+    if (camS.wc !== wideCam) { camS.wc = wideCam; camS.rp = 0; }
+    camS.rp = Math.min(1, (camS.rp || 0) + dt / CAM7.ramp);
+    const k = SHOT || window.__m3focus || window.__m3look ? 1 : (LIVE7() ? .08 + .92 * sm01(camS.rp) : 1) - (LIVE7() ? .08 + .92 * sm01(camS.rp) : 1) * Math.exp(-dt * (wideCam ? (zQuick && Z6M.wt >= CAMZ.settle ? zQuick : CAMZ.k) : 4));
     camS.p.lerp(pos, k); camS.l.lerp(look, k);
     camera.position.copy(camS.p); camera.lookAt(camS.l);
   }
@@ -1079,22 +1093,40 @@ async function start(C, ST, A, EXM) {
      SIM.touch в track.js). Замер до правки: в миг паса или удара стопа в 49 см от мяча, ближе 15 см — ни разу. Теперь к касанию носок
      приходит к мячу с той стороны, откуда бьют (у приёма — откуда мяч прилетел бы в ногу), тем же дотягиванием ноги, что и замок стопы (legIK),
      и плавно отпускается. Дальше TIK.max нога не тянется. ?touchik=0 — выключить. */
-  const TIK = {on: Q.get('touchik') !== '0', pre: .17, post: .11, max: .9, tau: .022};
+  /* Этап 7 (28.12): нога проходит через мяч. Замер до правки: в миг удара стопа почти стояла (0–0,5 м/с вперёд) — её держали в точке касания.
+     Теперь точка, к которой тянется носок, сама движется по пути удара: сзади — через мяч — вперёд и чуть вверх, со скоростью по силе удара;
+     при ведении — короткий толчок по ходу, при приёме нога уступает мячу. ?swing=0 — выключить. */
+  const TIK = {on: Q.get('touchik') !== '0', swing: Q.get('swing') !== '0', pre: .17, preK: .2, post: .11, max: .9, tau: .022, lunge: Q.get('lunge') === '0' ? 0 : .45};
   const _tk = {dx: 0, dy: 0, dz: 0, yo: 0, gy: 0};
   function touchIK(f, p, dt) {
     if (!TIK.on || !window.SIM || !SIM.on || !SIM.touch || f.t > 1 || f.down3 || !f.bones.LeftToeBase || !f.bones.RightToeBase) return;
     const c = SIM.touch(p.t + ':' + p.s), k = f.tik || (f.tik = {w: 0, x: 0, y: 0, z: 0, i: 1, c: null});
     let w = 0;
-    if (c && c.dt < TIK.pre && c.dt > -TIK.post) w = c.dt > 0 ? sm01(1 - c.dt / TIK.pre) : sm01(1 + c.dt / TIK.post);
+    const pre = c && c.strike ? TIK.preK : TIK.pre;
+    if (c && c.dt < pre && c.dt > -TIK.post) w = c.dt > 0 ? sm01(1.12 * (1 - c.dt / pre)) : sm01(1 + c.dt / TIK.post);
     if (w <= 0 && k.w < .01) { k.w = 0; k.c = null; return; }
     f.root.updateMatrixWorld(true);
     if (c && w > 0) {
       const a = f.bones.LeftToeBase.matrixWorld.elements, b = f.bones.RightToeBase.matrixWorld.elements, bx = X3(c.x), bz = Z3(c.y);
       if (k.c !== c) { k.c = c; const i = c.foot ? (c.foot === 'R' ? 1 : 0) : Math.hypot(a[12] - bx, a[14] - bz) < Math.hypot(b[12] - bx, b[14] - bz) ? 0 : 1; if (i !== k.i) k.w = 0; k.i = i; }
       const ux = c.out ? -Math.cos(c.dir) : f.x - bx, uz = c.out ? -Math.sin(c.dir) : f.z - bz, l = Math.hypot(ux, uz) || 1, r = .13;
-      k.x = bx + ux / l * r; k.z = bz + uz / l * r; k.y = clamp(c.h * HK + .05, .045, .75);
+      k.x = bx + ux / l * r; k.z = bz + uz / l * r; k.y = clamp(c.h * HK + .05, .045, .95);
+      if (TIK.swing) {
+        const cx = Math.cos(c.dir), cz = Math.sin(c.dir), run = Math.max(0, ((p.ux || 0) * cx + (p.uy || 0) * cz) * K), L = c.strike ? .5 : c.out ? .24 : .12;
+        const v = c.strike ? clamp(.7 * c.v, 4.5, 13) : c.out ? run + clamp(.5 * c.v, 1, 3) : Math.min(2.2, .22 * c.v), s = L * Math.tanh(-v * c.dt / L);
+        k.x += cx * s; k.z += cz * s; if (c.out) k.y += s * s / 1.8;
+      }
     }
     k.w += (w - k.w) * (1 - Math.exp(-dt / TIK.tau));
+    /* Выпад: у отбора, блока и приёма мяч бывает дальше, чем достаёт нога (замер: стопа в 40–60 см от мяча). Тело подаётся к мячу ровно на недостающее,
+       не дальше TIK.lunge. У удара и паса мяч всегда у ноги — там тело не трогаем. */
+    if (TIK.lunge && !(k.c && k.c.strike)) {
+      const s = k.i ? 'Right' : 'Left', H = _rh.setFromMatrixPosition(f.bones[s + 'UpLeg'].matrixWorld), n = _re.setFromMatrixPosition(f.bones[s + 'Leg'].matrixWorld), a = H.distanceTo(n);
+      const hx = H.x, hy = H.y, hz = H.z, b = n.distanceTo(_rh.setFromMatrixPosition(f.bones[s + 'Foot'].matrixWorld)), len = (a + b) * .97 + .1, gap = Math.hypot(k.x - hx, k.z - hz);
+      const over = clamp(gap - Math.sqrt(Math.max(.04, len * len - (hy - k.y) * (hy - k.y))), 0, TIK.lunge);
+      k.lg = (k.lg || 0) + (over - (k.lg || 0)) * (1 - Math.exp(-dt / .03));
+      if (k.lg > .004 && gap > .01) { f.root.position.x += (k.x - hx) / gap * k.lg * k.w; f.root.position.z += (k.z - hz) / gap * k.lg * k.w; f.root.updateMatrixWorld(true); f.bodyAt = -1; }
+    } else k.lg = 0;
     const T_ = (k.i ? f.bones.RightToeBase : f.bones.LeftToeBase).matrixWorld.elements;
     let dx = (k.x - T_[12]) * k.w, dy = (k.y - T_[13]) * k.w, dz = (k.z - T_[14]) * k.w; const d = Math.hypot(dx, dy, dz), m = d > TIK.max ? TIK.max / d : 1;
     if (d < .004) return;
@@ -1116,21 +1148,24 @@ async function start(C, ST, A, EXM) {
     if (w <= 0 && k.w < .01) { k.w = 0; k.sx = k.sy = k.sz = 0; return; }
     if (w > 0) {
       if (held && !(c && c.dt > 0)) { k.x = X3(ball.x); k.y = .11 + Math.max(0, ball.h) * HK; k.z = Z3(ball.y); k.head = false; k.both = true; }
-      else { k.x = X3(c.x); k.y = .11 + c.h * HK; k.z = Z3(c.y); k.head = c.head; k.both = c.both; k.dx = Math.cos(c.dir); k.dz = Math.sin(c.dir); }
+      else { k.x = X3(c.x); k.y = .11 + c.h * HK; k.z = Z3(c.y); k.head = c.head; k.chest = c.chest; k.both = c.both; k.dx = Math.cos(c.dir); k.dz = Math.sin(c.dir); }
     }
     k.w += (w - k.w) * (1 - Math.exp(-dt / BR.tau));
     f.root.updateMatrixWorld(true);
     let ex, ey, ez;
-    if (k.head) {                                            // лоб — с той стороны мяча, откуда его бьют
+    if (k.head && k.chest) {                                 // грудь — за мячом по его ходу
+      _rh.setFromMatrixPosition((f.bones.Spine2 || f.bones.Spine1).matrixWorld);
+      ex = k.x + k.dx * .24 - _rh.x; ey = k.y - .04 - _rh.y; ez = k.z + k.dz * .24 - _rh.z;
+    } else if (k.head) {                                     // лоб — с той стороны мяча, откуда его бьют
       _rh.setFromMatrixPosition(f.bones.Head.matrixWorld);
       ex = k.x - k.dx * BR.head * .8 - _rh.x; ey = k.y - BR.head * .5 - _rh.y; ez = k.z - k.dz * BR.head * .8 - _rh.z;
     } else {                                                 // чего руке не хватает от плеча до мяча — добирает тело
-      ex = ey = ez = 0; let best = 9;
+      ex = ey = ez = 0; let best = k.both ? -9 : 9;                                       // ловит двумя — тело идёт за дальней рукой, отбивает одной — за ближней
       for (const S of ['Left', 'Right']) {
         _rh.setFromMatrixPosition(f.bones[S + 'Arm'].matrixWorld); _re.setFromMatrixPosition(f.bones[S + 'ForeArm'].matrixWorld); const a = _rh.distanceTo(_re);
         const b = _re.distanceTo(_rh.setFromMatrixPosition(f.bones[S + 'Hand'].matrixWorld)); _rh.setFromMatrixPosition(f.bones[S + 'Arm'].matrixWorld);
         const x = k.x - _rh.x, y = k.y - _rh.y, z = k.z - _rh.z, d = Math.hypot(x, y, z), m = d - (a + b) * .96 - BR.hand;
-        if (d < best) { best = d; const q = m > 0 ? m / d : 0; ex = x * q; ey = y * q; ez = z * q; k.i = S === 'Left' ? 2 : 3; }
+        if (k.both ? d > best : d < best) { best = d; const q = m > 0 ? m / d : 0; ex = x * q; ey = y * q; ez = z * q; k.i = S === 'Left' ? 2 : 3; }
       }
     }
     const h = Math.hypot(ex, ez), q = h > BR.max ? BR.max / h : 1;
