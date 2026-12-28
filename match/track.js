@@ -109,6 +109,7 @@ function act(e, late, r) {                                             // мет
   } else if (kind === 'dive') { const p = players[k]; if (p) p.diveIn = Math.max(.15, ((c || 12) - 3) / HZ); setPose(t, s, 'dive', 900, a); }
   else if (kind === 'save') { if (a !== 'slip') { label(a === 'catch' ? '🧤 Поймал' : '🧤 Отбил', 1300); roarSoft(); } }
   else if (kind === 'post') { label(t === 'bar' ? '🥅 Перекладина!' : '🥅 Штанга!', 1500); kick(); roarSoft(); }
+  else if (kind === 'plan') label(`🧠 «${(S && S.teams[t] || {}).name || ''}»: ${e[3]}, ${e[4]}`, 2600);      // менеджер сменил тактику
   else if (kind === 'wide') label('Мимо', 1300);
   else if (kind === 'block') { label('Удар заблокирован', 1100); kick(); }
   else if (kind === 'head') kick();
@@ -198,7 +199,7 @@ SIM.msg = m => {
   if (!SIM.on) {                                                        // вошли: сцена переходит на запись целиком
     SIM.on = true; queue = []; step = null; focus = {}; crowd = null; restart = null; throwIn = null; pendingKick = null; replay = null;
     S = m.recs[0].state; shown = JSON.parse(JSON.stringify(S)); syncLineup(S); renderBoard(); note('');
-    document.body.classList.add('sim'); label('🧪 Живая симуляция · этап 4', 3000);
+    document.body.classList.add('sim'); label('🧪 Живая симуляция · этап 5', 3000);
   }
   for (const r of m.recs) {
     if (recs.some(q => q.i === r.i) || r.i < entered) continue;
