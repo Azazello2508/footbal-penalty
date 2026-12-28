@@ -1,9 +1,10 @@
-/* Показ живой симуляции (этапы 1–4, с 27.12.2026): телефон ничего не решает — проигрывает запись, которую прислал сервер.
+/* Показ живой симуляции (этапы 1–6, с 27.12.2026): телефон ничего не решает — проигрывает запись, которую прислал сервер.
    Сервер считает матч по 10 секунд вперёд (app/sim/) и шлёт куски {type:'sim', recs, at, …}; at — на какой секунде записи
    сейчас все. Страница плавно ставит по записи игроков, судью и мяч в те же переменные, что читают 2D и 3D (players, ref,
    ball, holder), а позы — удар, приём, выпад, прыжок вратаря — по меткам записи. Логика сцены (updatePlay, lifeTick) в это
-   время не работает. Файл грузится только по сообщению сервера; пока это видят одни администраторы.
-   Распаковка — зеркало app/sim/track.py: DIGITS, порядок и единицы менять только вместе (tools/sim/sim_track_check.py). */
+   время не работает. Правила матча (этап 6) — тоже по записи: фол, карточку, травму, замену решил сервер (app/sim/rules.py), здесь — только
+   надпись, поза и жест судьи. Файл грузится только по сообщению сервера; пока это видят одни администраторы.
+   Распаковка — зеркало app/sim/track.py: DIGITS, порядок и единицы менять только вместе (tools/sim/sim_show_check.py). */
 (() => {
 'use strict';
 const SIM = window.SIM;
@@ -68,6 +69,10 @@ function addTouch(r, e) {
 }
 function setPose(t, s, k, ms, dir) { const p = players[key(t, s)]; if (p) pose(p, k, ms, dir); }
 const a_ = e => e[4];
+const FOUL_POSE = {push: 'push', hold: 'grab', keeper: 'push'};
+const FOUL_TEXT = {trip: 'Подножка', late: 'Опоздал в отборе', slide: 'Подкат в ноги', push: 'Толчок', hold: 'Задержка руками', keeper: 'Нападение на вратаря', boot: 'Опасная игра — свободный удар'};
+const roster = (st, t) => { const tm = st.teams[t]; return [tm.gk, ...tm.def, ...(tm.mid || []), ...tm.att].filter(Boolean); };
+function gone1(who) { const k = key(who[0], who[1]), p = players[k]; if (p && p.off) { delete players[k]; if (holder === k) holder = null; } }
 function addPlan(r) {
   const at = (n, lead) => r.t0 + n / HZ - (lead || 0);
   for (const e of r.ev) {
@@ -78,6 +83,7 @@ function addPlan(r) {
       plan.push({at: c.at - lead, run: () => setPose(t, s, 'kick', (lead + (shot ? .3 : .16)) * 1000)});
     } else if (kind === 'dr' || kind === 'trap' && e[4] !== 'chest' || kind === 'won' || kind === 'miss' || kind === 'block' && r.B[2][Math.min(r.n, n)] < 55) addTouch(r, e);
     if (kind === 'head' || kind === 'save' || kind === 'take') addBody(r, e);
+    if (kind === 'sub') { const i = r.k.findIndex(q => q[0] === t && q[1] === s && q[2] !== undefined), P0 = i < 0 ? null : r.P[i], p = {t, s, n: e[5], nm: e[6], at: P0 && P0[0].length ? {x: CX + P0[0][0] * U, y: CY + P0[1][0] * U} : null}; plan.push({at: at(n) - .01, run: () => newcomer(p), must: true}); }
     if (kind === 'poke') plan.push({at: at(n, LEAD.poke), run: () => setPose(t, s, 'poke', 450)});
     else if (kind === 'head') plan.push({at: at(n, LEAD.head), run: () => setPose(t, s, 'head', 620)});
     else if ((kind === 'save' || kind === 'take') && !r.ev.some(q => q[1] === 'dive' && q[2] === t && q[0] <= n && n - q[0] < 18))
@@ -88,7 +94,29 @@ function addPlan(r) {
 
 function enter(r) {                                                    // началась новая минута записи: табло и статистика — её начала
   entered = r.i;
-  if (r.state) { S = r.state; shown = JSON.parse(JSON.stringify(S)); renderBoard(); }
+  if (r.state) { S = r.state; shown = JSON.parse(JSON.stringify(S)); syncLineup(S, NOBODY); renderBoard(); }
+  const onRow = new Set(r.k.map(q => key(q[0], q[1]))); for (const k in players) if (!onRow.has(k)) delete players[k];      // ушёл в тоннель в прошлую минуту
+}
+/* Кто на поле. Вышедший на замену появляется в тоннеле в миг замены; ушедший идёт по записи до тоннеля — там его строка кончается, и фигура
+   убирается. Состав на табло обновляется с начала следующей минуты записи (state). */
+const NOBODY = [], LINE = {};
+function newcomer(q) {
+  const k = key(q.t, q.s), old = players[k], tm = S && S.teams[q.t];
+  if (old) { old.off = false; old.fresh = performance.now() + 5000; return; }
+  const mate = Object.values(players).find(p => p.t === q.t && !p.gk) || {};
+  players[k] = {...mate, t: q.t, s: q.s, n: q.n, nm: String(q.nm || '').slice(0, 16), x: q.at ? q.at.x : TUNNEL.x + 4, y: q.at ? q.at.y : TUNNEL.y, gk: false, c: false, y_: 0, pw: 100, pose: null, lie: false, hurt: null, lieTo: 0, feint: null,
+    fresh: performance.now() + 5000, ux: 0, uy: 0, vx: 0, vy: 0, ang: 0, angAt: performance.now(), stride: 0, sp: 1, ph: undefined, f3: null};
+}
+function lieDown(p, ms) { p.lie = true; p.lieTo = performance.now() + ms; p.pose = null; }
+function crewAt(m) {                                                     // врачи: бегут к лежащему, на коленях рядом, потом несут носилки
+  const now = performance.now(), p = m.p, f = (now - m.t0) / m.dur, from = {x: TUNNEL.x + 8, y: TUNNEL.y}, a = p.ang || 0, off = m.heavy ? [20, -24] : [12];
+  m.cam = {x: p.x, y: p.y};
+  m.crew.forEach((c, i) => {
+    const by = m.heavy ? {x: p.x + Math.cos(a) * off[i], y: p.y + Math.sin(a) * off[i]} : {x: p.x - Math.sin(a) * off[i], y: p.y + Math.cos(a) * off[i]};
+    const u = Math.min(1, f / MED.arrive), g = u * u * (3 - 2 * u), x = from.x + (by.x - from.x) * g, y = from.y + (by.y - from.y) * g, dx = x - c.x, dy = y - c.y;
+    c.v = Math.hypot(dx, dy); if (c.v > .05) c.f.ang = Math.atan2(dy, dx);
+    c.f.stride += Math.min(c.v, 4) * .2; c.x = x; c.y = y; c.pz = u < 1 ? null : m.moved ? 'carry' : 'knees';
+  });
 }
 function score(sc) { for (const st of [S, shown]) if (st) { st.teams[0].score = sc[0]; st.teams[1].score = sc[1]; } renderBoard(); }
 
@@ -96,6 +124,10 @@ function act(e, late, r) {                                             // мет
   const [, kind, t, s, a, b, c, d] = e, now = performance.now(), k = key(t, s);
   if (kind === 'own') { holder = t < 0 ? null : k; return; }
   if (kind === 'goal') score(b);
+  if (kind === 'card') { for (const st of [S, shown]) if (st) for (const q of roster(st, t)) if (q.s === s) q.y = 1; if (players[k]) players[k].y_ = 1; }
+  if (kind === 'gloves' && players[k]) players[k].gk = true;
+  const outs = kind === 'sub' ? players[key(t, a)] : kind === 'off' ? players[k] : null; if (outs) { outs.off = true; if (late) { outs.lie = false; } }
+  if (kind === 'sub' && outs && outs.gk && players[k]) players[k].gk = true;
   if (kind === 'w' && t === 'final') { done = true; if (shown) shown.phase = S.phase = 'final'; renderBoard(); label('Финальный свисток', 2600); if (!late) whistle(true); sendFinal(); return; }
   if (late) return;
   if (kind === 'wind') { if (a === 'throw') setPose(t, s, 'throw', b * 50 + 260); }
@@ -113,7 +145,35 @@ function act(e, late, r) {                                             // мет
   else if (kind === 'wide') label('Мимо', 1300);
   else if (kind === 'block') { label('Удар заблокирован', 1100); kick(); }
   else if (kind === 'head') kick();
-  else if (kind === 'out') label({corner: '🚩 Угловой', throw: 'Аут', goalkick: 'Удар от ворот'}[a] || '', 1300);
+  else if (kind === 'out') { const w = {corner: '🚩 Угловой', throw: 'Аут', goalkick: 'Удар от ворот', freekick: '', penalty: '⚪ Пенальти!'}[a]; if (w) label(w, a === 'penalty' ? 2600 : 1300); }
+  else if (kind === 'slide') { const p = players[k]; setPose(t, s, 'slide', 900); if (p) divot(p); }
+  else if (kind === 'foul') {                                          // [n,'foul',t,s,кого: команда,игрок,как,тяжесть]
+    setPose(t, s, FOUL_POSE[c] || 'arms', FOUL_POSE[c] ? 420 : 900);
+    LINE.foul = {how: c, level: d, t: a, at: now};
+  } else if (kind === 'fall') { const p = players[k]; if (p) lieDown(p, Math.max(500, a * 50 - 350)); }
+  else if (kind === 'adv') { refSig('adv', 1500, t === 0 ? -Math.PI / 2 : Math.PI / 2); label('👐 Преимущество', 1400); }
+  else if (kind === 'st') {
+    SIM.state = t;
+    if (t === 'freekick' && LINE.foul && now - LINE.foul.at < 4000) { refSig('point', 1300, LINE.foul.t === 0 ? -Math.PI / 2 : Math.PI / 2); label('✋ ' + (FOUL_TEXT[LINE.foul.how] || 'Фол'), 1500); }
+    if (t === 'penalty') refSig('point', 1500, ball.y < CY ? -Math.PI / 2 : Math.PI / 2);
+    if (t === 'play' && medic) medic = null;
+  } else if (kind === 'card') {
+    const p = players[k], red = a !== 'yellow', name = p ? '№' + p.n + ' ' + p.nm : '';
+    ref.card = {c: red ? 'red' : 'yellow', until: now + 1800}; cards.push({k, c: red ? 'red' : 'yellow', until: now + 2400}); if (cards.length > 6) cards.shift();
+    label(a === 'yellow' ? `🟨 ${name}` : a === 'second' ? `🟨🟥 Вторая жёлтая: ${name}` : `🟥 Удаление: ${name}`, 2300);
+    if (red) setPose(t, s, 'argue', 1500);
+  } else if (kind === 'hurt') { const p = players[k]; if (p && a === 3) { p.lie = true; p.lieTo = Infinity; p.pose = null; } else if (p && a === 2) label(`🩹 №${p.n} ${p.nm} хромает`, 1600); }
+  else if (kind === 'medic') {
+    const p = players[k]; if (!p) return;
+    const from = {x: TUNNEL.x + 8, y: TUNNEL.y};
+    medic = {p, heavy: true, t0: now, dur: 9000, spot: {x: p.x, y: p.y}, cam: {x: p.x, y: p.y}, crew: [0, 1].map(i => ({x: from.x, y: from.y + i * 8, v: 0, pz: null, f: {stride: 0, pw: 100, ang: 0, s: i}}))};
+    label(`🚑 №${p.n} ${p.nm} не может продолжать`, 2300);
+  } else if (kind === 'sub') {                                         // [n,'sub',t,вышел,ушёл,номер,имя,почему]
+    const p = players[key(t, a)];
+    subBoard = {t, no: p ? p.n : '', ni: b, until: now + 4500}; label(`🔁 ${p ? '№' + p.n + ' ' + p.nm : ''} → №${b} ${c}`, 2300);
+  } else if (kind === 'off') { if (a === 'red') label(`«${(S && S.teams[t] || {}).name || ''}» остаётся в меньшинстве`, 2200); }
+  else if (kind === 'gloves') { const p = players[k]; label(`🧤 В ворота встаёт №${p ? p.n + ' ' + p.nm : ''}`, 2200); }
+  else if (kind === 'go' && t === 'freekick') foam = null;
   else if (kind === 'w') { whistle(t === 'half'); if (t === 'half') label('Перерыв', 2600); celeb = null; }
   else if (kind === 'goal') {
     // [n,'goal',t,s,by,score,own,x,z,команда забившего]
@@ -142,10 +202,12 @@ function roarSoft() { try { if (typeof roar === 'function') roar(.8); } catch (e
 
 const cr = (p0, p1, p2, p3, u) => .5 * (2 * p1 + (p2 - p0) * u + (2 * p0 - 5 * p1 + 4 * p2 - p3) * u * u + (3 * p1 - p0 - 3 * p2 + p3) * u * u * u);
 const crd = (p0, p1, p2, p3, u) => .5 * (p2 - p0 + 2 * (2 * p0 - 5 * p1 + 4 * p2 - p3) * u + 3 * (3 * p1 - p0 - 3 * p2 + p3) * u * u);
-function at4(r, row, j) {                                               // четыре точки вокруг: на стыке кусков — из соседнего
-  const a = r.P[row], prev = recs.find(q => q.i === r.i - 1), next = recs.find(q => q.i === r.i + 1), n = a[0].length - 1;
-  const pick = (c, i) => i < 0 ? (prev ? prev.P[row][c][prev.P[row][c].length - 2] : 2 * a[c][0] - a[c][1])
-    : i > n ? (next && next.P[row][c].length > 1 ? next.P[row][c][1] : 2 * a[c][n] - a[c][n - 1]) : a[c][i];
+const rowOf = (r, k) => !r ? null : k === null ? r.P[r.k.length] : r.P[r.k.findIndex(q => q[0] === k[0] && q[1] === k[1])];
+function at4(r, row, j) {                                               // четыре точки вокруг: на стыке кусков — из соседнего (строка того же игрока)
+  const a = r.P[row], n = a[0].length - 1, k = r.k[row] || null, edge = j < 1 || j + 2 > n;
+  const prev = edge && !(k && k[2]) ? rowOf(recs.find(q => q.i === r.i - 1), k) : null, next = edge && (k && k[2] || 0) + n === Math.floor(r.n / r.every) ? rowOf(recs.find(q => q.i === r.i + 1), k) : null;
+  const pick = (c, i) => i < 0 ? (prev && prev[c].length > 1 ? prev[c][prev[c].length - 2] : n ? 2 * a[c][0] - a[c][1] : a[c][0])
+    : i > n ? (next && next[c].length > 1 ? next[c][1] : n ? 2 * a[c][n] - a[c][n - 1] : a[c][n]) : a[c][i];
   return [0, 1].map(c => [pick(c, j - 1), pick(c, j), pick(c, Math.min(n, j + 1)), pick(c, j + 2)]);
 }
 
@@ -163,28 +225,33 @@ SIM.tick = now => {
   while (recs.length > 2 && recs[1].t0 + recs[1].n / HZ < t) recs.shift();
   const r = recs.find(q => t < q.t0 + q.n / HZ) || last;
   if (entered !== r.i) enter(r);
-  while (plan.length && plan[0].at <= t) { const q = plan.shift(), late = t - q.at > .6; if (q.run) { if (!late) q.run(); } else act(q.e, late, q.r); }
+  while (plan.length && plan[0].at <= t) { const q = plan.shift(), late = t - q.at > .6; if (q.run) { if (!late || q.must) q.run(); } else act(q.e, late, q.r); }
   SIM.at = t;                                                          // какая секунда записи на экране сейчас
   const f = Math.max(0, (t - r.t0) * HZ), i = Math.min(r.n - 1, Math.floor(f)), u = Math.min(1, f - i), B = r.B;
   const jump3 = Math.hypot(B[0][i + 1] - B[0][i], B[1][i + 1] - B[1][i]) > 220, bu = jump3 ? 1 : u;       // подали другой мяч — не летит через поле
   ball.x = CX + (B[0][i] + (B[0][i + 1] - B[0][i]) * bu) * U; ball.y = CY + (B[1][i] + (B[1][i + 1] - B[1][i]) * bu) * U;
   ball.h = Math.max(0, (jump3 ? B[2][i + 1] : heightAt(B[2], i, u)) / 100 * HU); ball.sox = ball.soy = 0; ball.gt = 0;
-  const g = f / r.every, j = Math.min(r.P[0][0].length - 2, Math.floor(g)), v = Math.min(1, g - j), per = HZ / r.every;
+  const g = f / r.every, grid = Math.floor(r.n / r.every), J = Math.min(grid - 1, Math.floor(g)), v = Math.min(1, g - J), per = HZ / r.every;
   r.P.forEach((row, n) => {
+    const who = r.k[n], j = J - (who && who[2] || 0);
+    if (j < 0) return;                                                  // ещё не вышел
+    if (j > row[0].length - 2) { if (row[0].length - 1 + (who && who[2] || 0) < grid) gone1(who); return; }      // дошёл до тоннеля
     const [X, Y] = at4(r, n, j), x = CX + cr(...X, v) * U, y = CY + cr(...Y, v) * U, vx = crd(...X, v) * U * per, vy = crd(...Y, v) * U * per;
     const h = (row[2][j] + (row[2][j + 1] - row[2][j]) * v) * Math.PI / 128;
     if (n === r.k.length) { Object.assign(ref, {x, y, ux: vx, uy: vy, face: {a: h, until: now + 1e6}}); return; }
-    const p = players[key(...r.k[n])]; if (!p) return;
+    const p = players[key(who[0], who[1])]; if (!p) return;
     p.x = x; p.y = y; p.vx = vx / 60; p.vy = vy / 60; p.ux = vx; p.uy = vy; p.ang = Math.atan2(Math.sin(h), Math.cos(h)); p.angAt = now;
     p.face = {a: p.ang, until: now + 1e6}; p.enter = false;
   });
+  for (const k in players) { const p = players[k]; if (p.lie && now > p.lieTo) { p.lie = false; p.lieTo = 0; } }
+  if (medic) { if (!medic.moved && players[key(medic.p.t, medic.p.s)] === medic.p && Math.hypot(medic.p.x - medic.spot.x, medic.p.y - medic.spot.y) > 5) medic.moved = true; crewAt(medic); if (!players[key(medic.p.t, medic.p.s)] || now - medic.t0 > 20000) medic = null; }
   { const p = holder && players[holder]; SIM.carry = p && Math.hypot(p.x - ball.x, p.y - ball.y) < 16 && (p.gk && ball.h > 1.2 || ball.h > 10) ? holder : null; }
   if (holder && ball.h > 10) { const p = players[holder]; if (p && !(p.pose && now < p.pose.until && p.pose.k !== 'carry')) pose(p, 'carry', 160); }
   if (celeb) {                                                          // радость и досада — только позы, бегут игроки по записи
     const age = now - celeb.t0;
     if (age > 4600) celeb = null;
     else for (const p of Object.values(players)) {
-      const sp = Math.hypot(p.ux, p.uy) * .0456, busy = p.pose && now < p.pose.until;
+      const sp = Math.hypot(p.ux, p.uy) * .0456, busy = p.pose && now < p.pose.until || p.lie || p.off;
       if (busy || p.gk && p.t === celeb.t) continue;
       if (p.t === celeb.t && age > 350) pose(p, key(p.t, p.s) === celeb.k && sp > 2.5 ? 'plane' : 'cele', 500);
       else if (p.t !== celeb.t && age > 500 && sp < 2) pose(p, (p.s + p.t) % 3 ? 'hips' : 'headh', 1200);
@@ -194,12 +261,12 @@ SIM.tick = now => {
 
 SIM.msg = m => {
   const now = performance.now(), full = !!m.full;
-  if (full && m.id !== SIM.id) { recs.length = 0; plan = []; for (const k in touch) delete touch[k]; for (const k in body) delete body[k]; off = null; entered = -1; done = false; holder = null; }
+  if (full && m.id !== SIM.id) { recs.length = 0; plan = []; for (const k in touch) delete touch[k]; for (const k in body) delete body[k]; off = null; entered = -1; done = false; holder = null; medic = null; cards.length = 0; for (const k in players) if (SIM.on) delete players[k]; if (SIM.on) syncLineup(m.recs[0].state); }
   SIM.id = m.id;
   if (!SIM.on) {                                                        // вошли: сцена переходит на запись целиком
     SIM.on = true; queue = []; step = null; focus = {}; crowd = null; restart = null; throwIn = null; pendingKick = null; replay = null;
     S = m.recs[0].state; shown = JSON.parse(JSON.stringify(S)); syncLineup(S); renderBoard(); note('');
-    document.body.classList.add('sim'); label('🧪 Живая симуляция · этап 5', 3000);
+    document.body.classList.add('sim'); label('🧪 Живая симуляция · этап 6', 3000);
   }
   for (const r of m.recs) {
     if (recs.some(q => q.i === r.i) || r.i < entered) continue;
@@ -212,7 +279,7 @@ SIM.msg = m => {
   if (hold) { hold = false; off = null; }
   const want = m.at * 1000 - now;
   if (off === null || Math.abs(want - off) > 1500) off = want; else if (want > off) off += Math.min(LEAD_MAX, want - off);
-  if (full) { const t = T(now); plan = plan.filter(q => { if (q.at >= t - .2) return true; if (q.e) act(q.e, true, q.r); return false; }); }
+  if (full) { const t = T(now); plan = plan.filter(q => { if (q.at >= t - .2) return true; if (q.must) q.run(); else if (q.e) act(q.e, true, q.r); return false; }); }
 };
 SIM.info = () => ({t: off === null ? null : T(performance.now()), have: recs.map(r => r.i), entered, stalls: SIM.stalls || 0, plan: plan.length, done, at: SIM.at});
 for (const m of SIM.q.splice(0)) SIM.msg(m);
