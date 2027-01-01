@@ -741,6 +741,7 @@ function renderBoard() {
   const sh = shown || S;
   S.teams.forEach((tm, t) => { $('n' + t).textContent = tm.name; $('k' + t).style.background = tm.shirt; });
   $('score').textContent = sh.teams[0].score + ':' + sh.teams[1].score;
+  if (S.phase === 'final' && (!$('qrbar').hidden || !$('qbar').hidden)) { renderQuick(); renderSubQ(); }   // менять уже нечего
   $('exit').classList.toggle('on', sh.phase === 'final');               // матч окончен — заметная кнопка выхода (и при входе в уже оконченный)
   $('derby').hidden = !S.derby;                                        // дерби: плашка у табло, трибуны громче
   const mnt = sh.minute !== undefined ? sh.minute : S.minute, half = S.half;   // минута того, что сейчас на поле
@@ -5359,6 +5360,7 @@ function sendFinal(again) {
 function onTick(m) {
   if (m.seq <= lastSeq) return;
   lastSeq = m.seq;
+  if (m.state.sim) { simState(m); return; }  // живая симуляция: игру ведёт запись, отсюда — табло, окна решений и лента
   const prev = S; S = m.state;
   bgSync(performance.now());              // ход игры новой минуты — с её прихода
   if (!shown) shown = JSON.parse(JSON.stringify(S));
@@ -8728,7 +8730,7 @@ function renderDec() {
   } else if (view === 'rush') {
     box.className = 'list';
     const t = document.createElement('div'); t.className = 'sub';
-    t.textContent = 'Один раз за матч, на 5 игровых минут. Плюс: около +30% атак. Минус: защита раскрыта, полевые устают на 60% быстрее. Соперник сразу узнает.';
+    t.textContent = 'Один раз за матч, на 5 игровых минут. Плюс: все идут вперёд и накрывают соперника у его ворот. Минус: сзади остаётся место, сил уходит больше. Соперник сразу узнает.';
     box.appendChild(t);
     box.appendChild(btn('💥 Да, на штурм!', 'hot', () => act({a: 'rush'})));
     box.appendChild(back());
@@ -8841,7 +8843,7 @@ addEventListener('message', e => {
    Бот присылает в панели mine поле quick: {can, me, them, on, bot}. Нажали оба (против бота — один) — бот сразу
    досчитывает матч тем же движком, решения за обоих — автопилот. Повторное нажатие — отмена своего предложения. */
 function renderQuick() {
-  const bar = $('qrbar'), q = quickSt, show = !!(q && (q.can || q.on));
+  const bar = $('qrbar'), q = quickSt, show = !!(q && (q.can || q.on)) && !(S && S.phase === 'final');
   if (bar.hidden === show) { bar.hidden = !show; fit(); }
   if (!show) return;
   bar.className = q.on ? 'on' : q.them && !q.me ? 'ask' : '';
@@ -8871,7 +8873,7 @@ function setDeciding() {
    Замена уходит боту ({a:'qsub', s, i} / {a:'qdel', s}); он проверяет права и правила и выпускает игрока
    в ближайшую остановку — на границе следующей минуты или при окне решений. Во время пенальти кнопки нет. */
 let qsView = null;                 // null — выбор закрыт; 'out' — кого убрать; число — слот уходящего, выбор, кто выйдет
-function qAvail() { return !!(mine && !mine.open && mine.q && !(pen && pen.open) && !mgOpen() && !document.body.classList.contains('deciding')); }
+function qAvail() { return !(S && S.phase === 'final') && !!(mine && !mine.open && mine.q && !(pen && pen.open) && !mgOpen() && !document.body.classList.contains('deciding')); }
 function renderSubQ() {
   const bar = $('qbar'), on = qAvail();
   if (bar.hidden === on) { bar.hidden = !on; fit(); }
@@ -9199,6 +9201,18 @@ function simMsg(m) {
   SIM.load = true; const s = document.createElement('script'); s.src = 'track.js';
   s.onerror = () => { SIM.load = false; note('Не загрузился показ симуляции — откройте матч ещё раз'); };
   document.body.appendChild(s);
+}
+/* Матч лиги на живой симуляции (28.12.2026): состояние с пометкой sim. due — секунда записи, на которой его показывать: минута ещё идёт
+   на экране, и счёт со строками не должен обгонять мяч. Без due (открылось окно, решение соперника) — сразу. */
+function simState(m) {
+  const run = () => {
+    const old = S; S = m.state; shown = JSON.parse(JSON.stringify(S));
+    if (S.left !== undefined) statusUntil = performance.now() + S.left * 1000;
+    if (old && old.phase !== 'pre') S.teams.forEach((tm, t) => { if (old.teams[t] && !!tm.rush !== !!old.teams[t].rush && tm.rush) label(`🔥 «${tm.name}»: штурм ворот`, 2600); });
+    if (!SIM.on) syncLineup(S);
+    addFeed(m.feed || [], true); renderBoard(); if (S.jump && SIM.stop) SIM.stop(); if (S.jump || !SIM.on) sendFinal();
+  };
+  if (SIM.later) SIM.later(m.due, run); else run();
 }
 function connect() {
   note(S ? 'Переподключаемся…' : 'Подключаемся к матчу…');
