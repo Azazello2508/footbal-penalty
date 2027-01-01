@@ -4,6 +4,8 @@
    ball, holder), а позы — удар, приём, выпад, прыжок вратаря — по меткам записи. Логика сцены (updatePlay, lifeTick) в это
    время не работает. Правила матча (этап 6) — тоже по записи: фол, карточку, травму, замену решил сервер (app/sim/rules.py), здесь — только
    надпись, поза и жест судьи. Файл грузится только по сообщению сервера; пока это видят одни администраторы.
+   С 28.12.2026 запись может вести и матч лиги (m.live, app/sim_tape.py): тогда табло, окна решений и лента приходят отдельно (simState в
+   index.html), на окнах решений запись кончается и все стоят.
    Распаковка — зеркало app/sim/track.py: DIGITS, порядок и единицы менять только вместе (tools/sim/sim_show_check.py). */
 (() => {
 'use strict';
@@ -28,6 +30,7 @@ SIM.unpack = unpack;
 
 const recs = [];                                                       // куски по порядку (старые выбрасываются)
 let off = null, plan = [], entered = -1, done = false, celeb = null, wait = false;
+let live = false, stood = 0;                                           // матч лиги; с какого мига стоим на конце записи
 let hold = false, told = false, came = 0;                              // матч ещё не начался: ждём, пока загрузится стадион
 const T = now => (now + off) / 1000;                                   // секунда записи
 
@@ -125,7 +128,7 @@ function breathe(salt) {                                               // ост
 }
 function enter(r) {                                                    // началась новая минута записи: табло и статистика — её начала
   entered = r.i;
-  if (r.state) { S = r.state; shown = JSON.parse(JSON.stringify(S)); syncLineup(S, NOBODY); renderBoard(); }
+  if (r.state) { if (live && S && S.left !== undefined) delete r.state.left; S = r.state; shown = JSON.parse(JSON.stringify(S)); syncLineup(S, NOBODY); renderBoard(); }
   const onRow = new Set(r.k.map(q => key(q[0], q[1]))); for (const k in players) if (!onRow.has(k)) delete players[k];      // ушёл в тоннель в прошлую минуту
 }
 /* Кто на поле. Вышедший на замену появляется в тоннеле в миг замены; ушедший идёт по записи до тоннеля — там его строка кончается, и фигура
@@ -159,6 +162,7 @@ function act(e, late, r) {                                             // мет
   if (kind === 'gloves' && players[k]) players[k].gk = true;
   const outs = kind === 'sub' ? players[key(t, a)] : kind === 'off' ? players[k] : null; if (outs) { outs.off = true; if (late) { outs.lie = false; } }
   if (kind === 'sub' && outs && outs.gk && players[k]) players[k].gk = true;
+  if (kind === 'w' && t === 'final' && live) { done = true; if (!late) { label('Финальный свисток', 2600); whistle(true); } return; }      // «Финал» на табло и ответ боту — с состоянием после матча
   if (kind === 'w' && t === 'final') { done = true; if (shown) shown.phase = S.phase = 'final'; renderBoard(); label('Финальный свисток', 2600); if (!late) whistle(true); sendFinal(); return; }
   if (late) return;
   if (kind === 'wind') { if (a === 'throw') setPose(t, s, 'throw', b * 50 + 260); }
@@ -204,6 +208,16 @@ function act(e, late, r) {                                             // мет
     subBoard = {t, no: p ? p.n : '', ni: b, until: now + 4500}; label(`🔁 ${p ? '№' + p.n + ' ' + p.nm : ''} → №${b} ${c}`, 2300);
   } else if (kind === 'off') { if (a === 'red') label(`«${(S && S.teams[t] || {}).name || ''}» остаётся в меньшинстве`, 2200); }
   else if (kind === 'gloves') { const p = players[k]; label(`🧤 В ворота встаёт №${p ? p.n + ' ' + p.nm : ''}`, 2200); }
+  else if (kind === 'hand') { setPose(t, s, 'arms', 1100); refSig('point', 1300, t === 0 ? Math.PI / 2 : -Math.PI / 2); label(a ? '✋ Рука в штрафной!' : '✋ Игра рукой', 1700); }
+  else if (kind === 'var') {                                           // [n,'var',чей гол,check|stands|off,почему,счёт]
+    if (s === 'check') { refSig('up', 5200); label('📺 VAR: проверяют гол', 5400); celeb = null; }
+    else { if (s === 'off') score(b); label(s === 'off' ? `❌ VAR: гол отменён — ${a}` : '✅ VAR: гол засчитан', 3200); whistle(false); roarSoft(); }
+  }
+  else if (kind === 'brawl') {                                         // [n,'brawl',t,s,соперник: команда,игрок,уровень]
+    const o = key(a, b); label({scuffle: '😤 Стычка!', fight: '👊 Драка!', mass: '🥊 Массовая потасовка!'}[c] || '😤 Стычка!', 2600);
+    for (let i = 0; i < (c === 'scuffle' ? 2 : 4); i++) plan.push({at: SIM.at + .5 + i * .9, run: () => { setPose(t, s, 'push', 420); setTimeout(() => setPose(a, b, 'push', 420), 380); }});
+    plan.sort((x, y) => x.at - y.at); roarSoft();
+  }
   else if (kind === 'go' && t === 'freekick') foam = null;
   else if (kind === 'w') { whistle(t === 'half'); if (t === 'half') label('Перерыв', 2600); celeb = null; }
   else if (kind === 'goal') {
@@ -251,7 +265,11 @@ SIM.tick = now => {
   const last = recs[recs.length - 1], end = last.t0 + last.n / HZ;
   if (t >= end) {                                                       // запись кончилась раньше, чем пришла следующая: стоим, не выдумываем
     t = end - 1e-4;
-    if (!last.end) { if (!wait) { wait = true; SIM.stalls = (SIM.stalls || 0) + 1; note('Ждём продолжение матча…'); } off = (end - .001) * 1000 - now; }
+    if (!last.end || live) {
+      if (!wait) { wait = true; stood = now; SIM.stalls = (SIM.stalls || 0) + 1; if (!live) note('Ждём продолжение матча…'); }
+      if (live && S && S.phase === 'play' && now - stood > 2500 && now - stood < 2600) note('Ждём продолжение матча…');      // не окно решений — значит, связь
+      off = (end - .001) * 1000 - now;
+    }
   } else if (wait) { wait = false; note(''); }
   while (recs.length > 2 && recs[1].t0 + recs[1].n / HZ < t) recs.shift();
   const r = recs.find(q => t < q.t0 + q.n / HZ) || last;
@@ -271,6 +289,7 @@ SIM.tick = now => {
     const h = (row[2][j] + (row[2][j + 1] - row[2][j]) * v) * Math.PI / 128;
     if (n === r.k.length) { Object.assign(ref, {x, y, ux: vx, uy: vy, face: {a: h, until: now + 1e6}}); return; }
     const p = players[key(who[0], who[1])]; if (!p) return;
+    if (wait && live) { p.x = x; p.y = y; p.vx = p.vy = p.ux = p.uy = 0; p.face = {a: p.ang, until: now + 1e6}; p.enter = false; return; }      // часы стоят: никто не бежит на месте
     p.x = x; p.y = y; p.vx = vx / 60; p.vy = vy / 60; p.ux = vx; p.uy = vy; p.ang = Math.atan2(Math.sin(h), Math.cos(h)); p.angAt = now;
     p.face = {a: p.ang, until: now + 1e6}; p.enter = false;
   });
@@ -294,14 +313,22 @@ SIM.tick = now => {
   }
 };
 
+/* Состояние матча лиги: показать на секунде due записи (или сразу). Порядок не меняется: что пришло раньше, то и показано раньше. */
+SIM.later = (due, run) => {
+  const wait4 = plan.some(q => q.state);
+  if (due === undefined || off === null) { if (wait4) { const old = plan.filter(q => q.state); plan = plan.filter(q => !q.state); for (const q of old) q.run(); } run(); return; }
+  plan.push({at: due - .002, must: true, state: true, run}); plan.sort((a, b) => a.at - b.at);
+};
+SIM.stop = () => { recs.length = 0; plan = []; done = true; holder = null; note(''); };      // остаток матча рассчитан: показывать нечего
 SIM.msg = m => {
   const now = performance.now(), full = !!m.full;
+  live = !!m.live; if (full) entered = -1;
   if (full && m.id !== SIM.id) { recs.length = 0; plan = []; for (const k in touch) delete touch[k]; for (const k in body) delete body[k]; off = null; entered = -1; done = false; holder = null; medic = null; cards.length = 0; for (const k in players) if (SIM.on) delete players[k]; if (SIM.on) syncLineup(m.recs[0].state); }
   SIM.id = m.id;
   if (!SIM.on) {                                                        // вошли: сцена переходит на запись целиком
     SIM.on = true; queue = []; step = null; focus = {}; crowd = null; restart = null; throwIn = null; pendingKick = null; replay = null;
     S = m.recs[0].state; shown = JSON.parse(JSON.stringify(S)); syncLineup(S); renderBoard(); note('');
-    document.body.classList.add('sim'); label('🧪 Живая симуляция · этап 8', 3000);
+    document.body.classList.add('sim'); if (!live) label('🧪 Живая симуляция · этап 8', 3000);
   }
   for (const r of m.recs) {
     if (recs.some(q => q.i === r.i) || r.i < entered) continue;
@@ -314,7 +341,8 @@ SIM.msg = m => {
   if (hold) { hold = false; off = null; }
   const want = m.at * 1000 - now;
   if (off === null || Math.abs(want - off) > 1500) off = want; else if (want > off) off += Math.min(LEAD_MAX, want - off);
-  if (full) { const t = T(now); plan = plan.filter(q => { if (q.at >= t - .2) return true; if (q.must) q.run(); else if (q.e) act(q.e, true, q.r); return false; }); }
+  if (full) { const t = T(now), r = recs.filter(q => q.t0 <= t).pop(); if (r && r.st) SIM.state = r.st;      // вошёл посреди минуты: идёт ли игра — с её начала, дальше — события
+    plan = plan.filter(q => { if (q.at >= t - .2) return true; if (q.must) q.run(); else if (q.e) act(q.e, true, q.r); return false; }); }
 };
 SIM.info = () => ({t: off === null ? null : T(performance.now()), have: recs.map(r => r.i), entered, stalls: SIM.stalls || 0, plan: plan.length, done, at: SIM.at});
 for (const m of SIM.q.splice(0)) SIM.msg(m);
